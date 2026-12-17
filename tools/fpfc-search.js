@@ -1,7 +1,7 @@
 // Selects a level through FPFC's command socket: types the query on the search keyboard of Solo -> All Songs (open it
 // first: click "All Songs", then the SearchInputField), presses OK and clicks the first result containing <cell text>.
 // Run it only while this session owns the PS4 (it reaches the console without naming it to the lock hook).
-// Usage: node tools/fpfc-search.js <path to FPFC's command tool> <host> <query> <cell text>
+// Usage: node tools/fpfc-search.js <path to FPFC's command tool> <host> <query> <cell text>[#<n>]
 'use strict';
 const { execFileSync } = require('child_process');
 
@@ -25,7 +25,9 @@ sleep(1000);
 
 const cells = cmd('ui').items.filter(i => i.name.startsWith('LevelListTableCell') && i.on_screen);
 console.log('results:', cells.map(c => c.label).join(' / '));
-const hit = cells.find(c => c.label.includes(cellText));
+// "<text>#<n>" takes the n-th result containing the text (maps can share a label).
+const [, text, nth] = cellText.match(/^(.*?)(?:#(\d+))?$/);
+const hit = cells.filter(c => c.label.includes(text))[(+nth || 1) - 1];
 if (!hit) process.exit(1);
 cmd('click ' + hit.id);
 console.log('clicked', hit.label);

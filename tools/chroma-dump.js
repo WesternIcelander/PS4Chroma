@@ -13,8 +13,46 @@ const path = require('path');
 class Num {
   constructor(v, isLong) { this.v = v; this.isLong = isLong; }
 }
-const parse = text => JSON.parse(text, (k, v, ctx) =>
+const parseValue = text => JSON.parse(text, (k, v, ctx) =>
   typeof v === 'number' ? new Num(v, !/[.eE]/.test(ctx.source) && Number.isSafeInteger(v)) : v);
+
+// A root key that appears twice: CustomJSONData adds a repeated array to the same list (`case "bombNotes":
+// DeserializeBombNoteArray(reader, list4)`), so arrays are concatenated; other values: the last one. JSON.parse keeps
+// only the last, so the root's members are split out first and parsed one by one.
+const parse = text => {
+  const root = parseValue(text);
+  if (root === null || typeof root !== 'object' || Array.isArray(root)) return root;
+  const members = []; // [key, value text]
+  let i = text.indexOf('{') + 1, depth = 1, key = null, start = -1;
+  while (i < text.length && depth > 0) {
+    const ch = text[i];
+    if (ch === '"') {
+      let j = i + 1;
+      while (text[j] !== '"') j += text[j] === '\\' ? 2 : 1;
+      if (depth === 1 && key === null) key = JSON.parse(text.slice(i, j + 1));
+      i = j + 1;
+      continue;
+    }
+    if (depth === 1 && ch === ':' && start < 0) start = i + 1;
+    else if (ch === '{' || ch === '[') depth++;
+    else if (ch === '}' || ch === ']') {
+      if (--depth === 0) break;
+    } else if (depth === 1 && ch === ',') {
+      members.push([key, text.slice(start, i)]);
+      key = null, start = -1;
+    }
+    i++;
+  }
+  if (key !== null) members.push([key, text.slice(start, i)]);
+  const keys = members.map(m => m[0]);
+  if (new Set(keys).size === keys.length) return root;
+  const out = {};
+  for (const [k, t] of members) {
+    const v = parseValue(t);
+    out[k] = Array.isArray(out[k]) && Array.isArray(v) ? out[k].concat(v) : v;
+  }
+  return out;
+};
 
 const kind = v => v === undefined ? 'absent' : v === null ? 'null' : v instanceof Num ? (v.isLong ? 'long' : 'double')
   : typeof v === 'boolean' ? 'bool' : typeof v === 'string' ? 'string' : Array.isArray(v) ? 'array' : 'object';

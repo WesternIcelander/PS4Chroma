@@ -19,6 +19,7 @@
 #include "bridge/il2cpp_bridge.h"
 #include "custommaps_link.h"
 #include "log.h"
+#include "pages.h"
 
 #define CUSTOM_PREFIX "custom_level_"
 
@@ -49,6 +50,7 @@ static Il2CppClass *g_file_level_data_class;
 enum { READ_RUNNING, READ_DONE, READ_INACTIVE, READ_FAILED };
 
 typedef struct LevelRead {
+    char level_id[128];
     char path[512];          // beatmap file
     char characteristic[64]; // serialized name, e.g. Standard
     int difficulty;
@@ -153,37 +155,6 @@ static void unmap_file(MappedFile *mf)
         sceKernelMunmap(mf->map, mf->map_len);
     free(mf->heap);
     memset(mf, 0, sizeof(*mf));
-}
-
-// Table memory for chroma_read: the game's libc heap has only a few megabytes, and a large map's tables take tens.
-// Each block is its own anonymous mapping (16 KiB pages) with its length in a header; growing maps a larger block.
-#define MAP_ANON_   0x1000
-#define PROT_RW_    3
-#define PAGE_       0x4000
-#define HEADER_     16
-
-static void *pages_realloc(void *p, size_t size)
-{
-    size_t have = p ? *(size_t *)((char *)p - HEADER_) : 0;
-    if (p && size + HEADER_ <= have)
-        return p;
-    size_t want = (size + HEADER_ + PAGE_ - 1) & ~(size_t)(PAGE_ - 1);
-    void *block = NULL;
-    if (sceKernelMmap(NULL, want, PROT_RW_, MAP_PRIVATE_ | MAP_ANON_, -1, 0, &block) != 0 || !block)
-        return NULL;
-    *(size_t *)block = want;
-    char *q = (char *)block + HEADER_;
-    if (p) {
-        memcpy(q, p, have - HEADER_);
-        sceKernelMunmap((char *)p - HEADER_, have);
-    }
-    return q;
-}
-
-static void pages_free(void *p)
-{
-    if (p)
-        sceKernelMunmap((char *)p - HEADER_, *(size_t *)((char *)p - HEADER_));
 }
 
 static int list_contains(const CmJsonApi *js, const CmJsonNode *list, const char *name)
@@ -335,13 +306,18 @@ static void release_current(void)
 
 static void start_level(void *level_data, const BeatmapKey *key)
 {
-    char id[64];
-    if (!custommaps_linked() || !level_data || !key->level_id || !key->characteristic)
+    char id[128];
+    if (!custommaps_linked() || !level_data || !key->level_id || !key->characteristic) {
+        release_current();
         return;
-    if (strncmp(bridge_string_utf8(key->level_id, id, sizeof(id)), CUSTOM_PREFIX, strlen(CUSTOM_PREFIX)) != 0)
+    }
+    if (strncmp(bridge_string_utf8(key->level_id, id, sizeof(id)), CUSTOM_PREFIX, strlen(CUSTOM_PREFIX)) != 0) {
+        release_current();
         return;
+    }
     if (!g_file_level_data_class || bridge_object_class(level_data) != g_file_level_data_class) {
         LOG("level: %s: level data isn't a FileSystemBeatmapLevelData", id);
+        release_current();
         return;
     }
     void *fdb = ((get_difficulty_beatmap_fn)g_get_difficulty_beatmap->methodPointer)(level_data, key,
@@ -350,19 +326,22 @@ static void start_level(void *level_data, const BeatmapKey *key)
     Il2CppString *ch = *(Il2CppString **)((uint8_t *)key->characteristic + CHARACTERISTIC_SERIALIZED_NAME);
     if (!path || !ch) {
         LOG("level: %s: no beatmap path for this difficulty", id);
+        release_current();
         return;
     }
 
     LevelRead *lr = calloc(1, sizeof(LevelRead));
     if (!lr)
         return;
+    snprintf(lr->level_id, sizeof(lr->level_id), "%s", id);
     bridge_string_utf8(path, lr->path, sizeof(lr->path));
     bridge_string_utf8(ch, lr->characteristic, sizeof(lr->characteristic));
     lr->difficulty = key->difficulty;
 
     // Restart, or the same difficulty again: keep what was read (the file can't have changed in between unless a
     // CustomMaps reload ran, which builds new level data and so a new start).
-    if (g_current && g_current->state != READ_FAILED && !strcmp(g_current->path, lr->path) &&
+    if (g_current && g_current->state != READ_FAILED && !strcmp(g_current->level_id, lr->level_id) &&
+        !strcmp(g_current->path, lr->path) &&
         !strcmp(g_current->characteristic, lr->characteristic) && g_current->difficulty == lr->difficulty) {
         free(lr);
         LOG("level: same beatmap again, Chroma data kept");
@@ -380,6 +359,25 @@ static void start_level(void *level_data, const BeatmapKey *key)
         return;
     }
     scePthreadDetach(thread);
+}
+
+const ChMap *level_wait_map(const char *level_id, uint32_t timeout_ms)
+{
+    LevelRead *lr = g_current;
+    if (!lr || strcmp(lr->level_id, level_id))
+        return NULL;
+    uint64_t start = sceKernelGetProcessTime();
+    while (lr->state == READ_RUNNING) {
+        if (sceKernelGetProcessTime() - start > (uint64_t)timeout_ms * 1000) {
+            LOG("level: still reading after %u ms: no Chroma data for this level", timeout_ms);
+            return NULL;
+        }
+        sceKernelUsleep(1000);
+    }
+    __sync_synchronize();
+    if (start + 1000 < sceKernelGetProcessTime())
+        LOG("level: waited %lu ms for the reading thread", (unsigned long)((sceKernelGetProcessTime() - start) / 1000));
+    return lr->state == READ_DONE ? &lr->map : NULL;
 }
 
 static void *hook_load_beatmap_data(void *self, void *level_data, BeatmapKey key, float start_bpm,

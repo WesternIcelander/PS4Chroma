@@ -843,22 +843,8 @@ static void read_element(Cur *c, const char *const *names, int n, double *vals, 
 // Reads every element of the array at the cursor with read_element and hands it to `fn`.
 typedef void (*ElementFn)(Reader *r, const double *vals, const JV *custom, void *ctx);
 
-// A root key that appears twice replaces the first (a dictionary, as JSON.parse and Newtonsoft read it; seen in a
-// v3 file with "bombNotes" and "obstacles" repeated as []). Drops what the kind's earlier array added.
-static void reset_kind(Reader *r, int kind)
-{
-    ChMap *m = r->m;
-    if (kind < CH_KINDS) {
-        for (int i = 0; i < m->n_obj[kind]; i++)
-            m->errors -= m->obj[kind][i].data == CH_DATA_ERROR;
-        m->n_obj[kind] = 0;
-    } else {
-        for (int i = 0; i < m->n_events; i++)
-            m->errors -= m->events[i].data == CH_DATA_ERROR;
-        m->n_events = 0;
-    }
-}
-
+// A root key that appears twice adds to the same list, as CustomJSONData reads it (`case "bombNotes":
+// DeserializeBombNoteArray(reader, list4)`); seen in a v3 file that repeats "bombNotes" and "obstacles".
 static void read_array(Reader *r, Cur *c, const char *const *names, int n, const char *custom_key, ElementFn fn,
                        void *ctx)
 {
@@ -1142,34 +1128,24 @@ int chroma_read(const char *text, size_t len, ChMap *m, char *err, size_t errcap
     obj_begin(&c);
     while (obj_next(&c, key, sizeof(key), &first) == 1 && !r.oom) {
         if (r.v2 && !strcmp(key, "_notes")) {
-            reset_kind(&r, CH_NOTE), reset_kind(&r, CH_BOMB), m->dropped_notes = 0;
             read_array(&r, &c, k_v2_note, N(k_v2_note), "_customData", v2_note, NULL);
         } else if (r.v2 && !strcmp(key, "_obstacles")) {
-            reset_kind(&r, CH_WALL);
             read_array(&r, &c, k_v2_wall, N(k_v2_wall), "_customData", v2_wall, NULL);
         } else if (r.v2 && !strcmp(key, "_sliders")) {
-            reset_kind(&r, CH_ARC);
             read_array(&r, &c, k_v2_arc, N(k_v2_arc), "_customData", v2_arc, NULL);
         } else if (r.v2 && !strcmp(key, "_events")) {
-            reset_kind(&r, CH_KINDS);
             read_array(&r, &c, k_v2_event, N(k_v2_event), "_customData", v2_event, NULL);
         } else if (!r.v2 && !strcmp(key, "colorNotes")) {
-            reset_kind(&r, CH_NOTE);
             read_array(&r, &c, k_v3_note, N(k_v3_note), "customData", v3_note, NULL);
         } else if (!r.v2 && !strcmp(key, "bombNotes")) {
-            reset_kind(&r, CH_BOMB);
             read_array(&r, &c, k_v3_bomb, N(k_v3_bomb), "customData", v3_bomb, NULL);
         } else if (!r.v2 && !strcmp(key, "obstacles")) {
-            reset_kind(&r, CH_WALL);
             read_array(&r, &c, k_v3_wall, N(k_v3_wall), "customData", v3_wall, NULL);
         } else if (!r.v2 && !strcmp(key, "sliders")) {
-            reset_kind(&r, CH_ARC);
             read_array(&r, &c, k_v3_slider, N(k_v3_slider), "customData", v3_arc, NULL);
         } else if (!r.v2 && !strcmp(key, "burstSliders")) {
-            reset_kind(&r, CH_CHAIN);
             read_array(&r, &c, k_v3_slider, N(k_v3_slider), "customData", v3_chain, NULL);
         } else if (!r.v2 && !strcmp(key, "basicBeatmapEvents")) {
-            reset_kind(&r, CH_KINDS);
             read_array(&r, &c, k_v3_event, N(k_v3_event), "customData", v3_event, NULL);
         } else {
             skip_value(&c);

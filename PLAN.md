@@ -14,7 +14,7 @@ arc, chain, wall and light event (v2 `_customData._color`, v3/v4 `customData.col
 | Repository | ✅ Submodules for the bridge and CustomMaps, `.gitignore`, `CLAUDE.md` |
 | Plan | ✅ Agreed with Siggi, 2026-12-17 |
 | Recon | ✅ Step 1: `docs/recon/` |
-| Plugin code | ✅ Step 3: reads the Chroma data of custom levels at level start (log only). Next: step 4 (match to the game's objects) |
+| Plugin code | ✅ Step 4: reads the Chroma data of custom levels and matches it to the game's objects (log only). Next: step 5 (notes, bombs, arcs, chains) |
 
 ## Environment
 
@@ -30,7 +30,7 @@ v2.4b18.10, `ps4` MCP), the game dump and IL2CPP dump, the PC 1.40.6 decompile, 
 - **Picking a level** (Siggi: search, don't scroll): `node tools/fpfc-start-level.js <FPFC command tool>
   172.23.54.11 "<query>" "<cell text>" [--no-play]` goes Solo → All Songs, clears the search, types the query on the
   game's keyboard with `tools/fpfc-search.js` (FPFC `key` presses don't reach it), presses OK, selects the first
-  result containing the cell text and presses Play. With `--no-play` it stops on the level's details (to pick a
+  result containing the cell text (`<text>#2`: the second; maps can share a label) and presses Play. With `--no-play` it stops on the level's details (to pick a
   difficulty: click its segment, then `ActionButton`). `tools/fpfc-leave-level.js` leaves a level (pause → Menu, or
   Continue on the results screen). FPFC can't cut notes, so levels fail after a few seconds unless No Fail is on; a failed level ends on the
   results screen (Continue). The PS4 lock hook triggers on the command tool's name in a shell command line.
@@ -132,9 +132,9 @@ icalls; don't build Tasks in C.
      "dropped": a value of the wrong type drops the object's Chroma data, as CustomJSONData's exceptions do on PC).
      Follows CustomJSONData's value rules (integers vs decimals, `Convert` rules for numbers in strings, case-sensitive
      enums, null = absent), the v2/v3 key names, v2 derived fields (wall layer/height, dropped note types) and legacy
-     RGB colors on v2 maps. v4 maps give empty tables (PC Chroma colors nothing there). A root key that appears twice
-     counts once, the last one, as in a dictionary (one map in the library repeats `bombNotes` and `obstacles`; step 4
-     checks the game's parser does the same). Identical event data is stored once.
+     RGB colors on v2 maps. v4 maps give empty tables (PC Chroma colors nothing there). A root array that appears twice
+     adds to the same list, as CustomJSONData reads it (one map in the library repeats `bombNotes` and `obstacles`;
+     corrected in step 4, where the game kept the first arrays too). Identical event data is stored once.
    - Host test `tests/host/run.sh`: the C reader against a Node reference (`tools/chroma-dump.js`) over the 1,387
      beatmap files of the library's Chroma maps (v2.0–v3.3; 1.8 M objects, 23.9 M events, 22.2 M records with Chroma
      data, 344 k legacy colors, 2,383 records dropped for bad values, e.g. `"_counterSpin": "false"`): identical.
@@ -150,15 +150,30 @@ icalls; don't build Tasks in C.
      Expert+ (v2.5, 41.7 MB): 1.0 s on the thread, 140,189/141,643 events with data (102,300 distinct). Last Surprise
      (v2.0): Expert+ (suggests "Chroma") 1,310/3,250 events; Expert (suggests only "Chroma Lighting Events") 2,135
      legacy colors. All counts equal the host test's. A map without Chroma in Info.dat logs "not active".
-4. **Match to the game's objects.** Hook where the final `BeatmapData` is ready (step 1), join it with the tables,
-   and keep a pointer → entry map for the level. Log only: matched and unmatched counts per kind. Check on the console
-   for the test set, v2 and v3, with and without mirror / no arrows.
+4. ✅ **Match to the game's objects.** Done 2026-12-17.
+   - `src/match.c`: hook on `BeatmapDataTransformHelper.CreateTransformedBeatmapData` (chained with CustomMaps' own).
+     Before the transforms it waits for step 3's reading thread (up to 15 s), then joins the records with the
+     untransformed `BeatmapData` (`allBeatmapDataItems`) as `data-path.md` 2.4 describes: objects per kind by beat,
+     then by key (line, layer, color, cut direction; walls: size; arcs and chains: head and tail); events per type, in
+     windows of equal time, paired by value and float value. While the transforms run, post-hooks on the four
+     `GetCopy` methods give each copy its original's record. The result: a pointer → record table for later steps
+     (`match_find`), holding only records with Chroma data. Tables live in mapped memory (`src/pages.c`).
+   - The game adds two events of its own (`DefaultEnvironmentEventsFactory`: time 0, types 0 and 4, value 1) to every
+     v2 map that uses its file's events, and to v3 maps that don't. They're left out of the pairing.
+   - On the console, every record matched, and every record with data reached the final data: Respectless (v3.3:
+     324 notes, 3 bombs, 19 walls, 387 events), Laser Beam One Saber Expert (v3.1: data on 704 notes, 70 walls, 86 arcs,
+     32 chains), Last Surprise Expert (v2.0: 2,135 legacy colors), Abyss Watchers Expert+ (v2.5: 141,643 events,
+     joined in 170 ms during the loading screen), YoiYoi Kokon Hard (repeated root arrays). Left-handed (mirror), No
+     Arrows (arcs and chains removed, notes keep their data) and Restart (cached data, joined again) work.
+   - Not covered: the environment effects filter's strobe events (new events without a record; PC gives them the
+     record of the event they replace). Step 7 handles them when it applies light colors.
 5. **Notes, bombs, arcs and chains.** Apply colors where the game colors them (and their debris and cut effects, as on
    PC). Objects without a color keep the scheme's. Checked with screenshots: Respectless and the v2 color test map.
 6. **Walls.** Wall colors (`StretchableObstacle` and the frame/glow, as on PC).
 7. **Light event colors.** An event's `color` replaces the scheme color for its light group, including fades, flashes
    and off, until the next event, as on PC. Events without one fall back to the scheme (and boost colors). On v2
-   maps that includes the legacy RGB colors read in step 3.
+   maps that includes the legacy RGB colors read in step 3. With an environment effects filter, the strobe events
+   the filter makes get the record of the event they replace (as CustomJSONData does on PC; see step 4).
 8. **Settings** (Siggi, 2026-12-17: every setting PC Chroma 2.9.20 has, as found in step 1). Stored in
    `/data/beatsaber/chroma/settings.ini` (missing file or key = PC's default), shown and toggled from a **Chroma**
    button in CustomMaps' mod menu (`custommaps_add_menu_button`, a screen presented on
