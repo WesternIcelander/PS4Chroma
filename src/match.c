@@ -152,6 +152,21 @@ const ChObjectData *match_object_data(const void *item)
     return d >= 0 ? &g_map->odata[d] : NULL;
 }
 
+int match_event_data(const void *event, const ChEventData **out)
+{
+    int kind, index;
+    *out = NULL;
+    if (!g_map || !match_find(event, &kind, &index) || kind != MATCH_EVENT)
+        return 0;
+    int32_t d = g_map->events[index].data;
+    if (d == CH_DATA_ERROR)
+        return -1;
+    if (d < 0)
+        return 0;
+    *out = &g_map->edata[d];
+    return 1;
+}
+
 int match_find(const void *item, int *kind, int *index)
 {
     uint32_t v;
@@ -218,6 +233,20 @@ static int game_items(void *data, GameItems *g)
         else
             g->items[k][g->n[k]++] = item;
     }
+    return 0;
+}
+
+int match_basic_events(void *beatmap_data, void ***events, int *n)
+{
+    GameItems g;
+    *events = NULL;
+    *n = 0;
+    if (game_items(beatmap_data, &g) != 0)
+        return -1;
+    *events = g.items[MATCH_EVENT];
+    *n = g.n[MATCH_EVENT];
+    g.items[MATCH_EVENT] = NULL;
+    game_items_free(&g);
     return 0;
 }
 
@@ -441,8 +470,9 @@ static int join_events(const ChMap *m, void **game, int n_game, EvStats *st)
                 int fi = fs[pick].pos;
                 used[fi] = 1;
                 st->s.matched++;
-                if (m->events[fi].data >= 0) {
-                    st->s.with_data++;
+                // Events whose data was dropped are kept too: on PC they have no record, so they keep the color.
+                if (m->events[fi].data != CH_DATA_NONE) {
+                    st->s.with_data += m->events[fi].data >= 0;
                     if (table_put(g, (uint32_t)MATCH_EVENT << 28 | (uint32_t)fi)) {
                         rc = -1;
                         goto out;

@@ -14,7 +14,7 @@ arc, chain, wall and light event (v2 `_customData._color`, v3/v4 `customData.col
 | Repository | ✅ Submodules for the bridge and CustomMaps, `.gitignore`, `CLAUDE.md` |
 | Plan | ✅ Agreed with Siggi, 2026-12-17 |
 | Recon | ✅ Step 1: `docs/recon/` |
-| Plugin code | ✅ Step 6: colors notes, bombs, arcs, chains and walls of custom levels (with their reflections, cut effects, wall sparks and sabers on cut). Next: step 7 (light event colors) |
+| Plugin code | ✅ Step 7: colors notes, bombs, arcs, chains, walls (with their reflections, cut effects, wall sparks and sabers on cut) and light events of custom levels. Next: step 8 (settings) |
 
 ## Environment
 
@@ -165,8 +165,8 @@ icalls; don't build Tasks in C.
      32 chains), Last Surprise Expert (v2.0: 2,135 legacy colors), Abyss Watchers Expert+ (v2.5: 141,643 events,
      joined in 170 ms during the loading screen), YoiYoi Kokon Hard (repeated root arrays). Left-handed (mirror), No
      Arrows (arcs and chains removed, notes keep their data) and Restart (cached data, joined again) work.
-   - Not covered: the environment effects filter's strobe events (new events without a record; PC gives them the
-     record of the event they replace). Step 7 handles them when it applies light colors.
+   - The environment effects filter's strobe events (new events without a record; PC gives them the record of the
+     event that ends their streak): done in step 7.
 5. ✅ **Notes, bombs, arcs and chains.** Done 2026-12-17. Apply colors where the game colors them (and their debris and
    cut effects, as on PC). Objects without a color keep the scheme's.
    - Ported from PC: NoteColorizer (ColorNoteVisuals `_noteColor` and its property blocks' `_Color`, alpha kept),
@@ -194,10 +194,26 @@ icalls; don't build Tasks in C.
    - Console: Deep Breath Expert (120 violet walls from 1.4 s: violet frame and body instead of red; the wall's
      reflection below the floor violet too), Laser Beam One Saber (red chain links have red reflections; vanilla
      would be blue). All hooks installed. Not seen: the sparks (FPFC can't touch walls with a saber).
-7. **Light event colors.** An event's `color` replaces the scheme color for its light group, including fades, flashes
-   and off, until the next event, as on PC. Events without one fall back to the scheme (and boost colors). On v2
-   maps that includes the legacy RGB colors read in step 3. With an environment effects filter, the strobe events
-   the filter makes get the record of the event they replace (as CustomJSONData does on PC; see step 4).
+7. ✅ **Light event colors.** Done 2026-12-17. An event's `color` replaces the scheme color for its light group,
+   including fades, flashes and off, until the next event, as on PC. Events without one fall back to the scheme (and
+   boost colors). On v2 maps that includes the legacy RGB colors read in step 3. With an environment effects filter,
+   the strobe events the filter makes get the record of the event that ends their streak (as CustomJSONData does).
+   - Port of ChromaLightSwitchEventEffect's BasicCallback/BoostCallback/Refresh (`src/lights.c`): for Chroma levels
+     the effect's two handlers are replaced; they drive the effect's own ColorTween (one per effect; PC keeps one
+     per light, which steps 9 and 10 need). Colorizer color × the ColorSO multiplier; off uses color 0; fades take
+     the next event's own color; boost recomputes the current event. Events whose data was dropped keep the color
+     (`match_event_data` returns -1; the match table now keeps them).
+   - Strobe filter: on PS4 the event constructor and StrobeStreakData are inlined into
+     `BeatmapDataStrobeFilterTransform.CreateTransformedData`, so its streak logic is replayed on the input, and the
+     events not in the input (two per merged streak, in time order) take the k-th streak end's record. Found on the
+     console: `Mathf.Epsilon * 8` is a denormal the console flushes to zero, so `Mathf.Approximately(0, 0)` must be
+     special-cased (the game's default events at time 0 made extra streaks).
+   - Console: Respectless (purple flash-and-fades from 0:01 where vanilla is red), Last Surprise Expert (legacy
+     colors: 117 of 187 events handled in the first seconds took a legacy color; its environment scheme is grey/red,
+     so not visible on screenshots), Last Surprise with "No Flickering" (115 streaks merged, 230 new events given
+     records, 0 unpaired; the host replay of the filter also finds 115), Abyss Watchers (141,645 events, red lasers
+     as the map sets them, plays smoothly). The game's tween ease type is checked at runtime (Linear = 1). Not seen:
+     boost events with custom colors.
 8. **Settings** (Siggi, 2026-12-17: every setting PC Chroma 2.9.20 has, as found in step 1). Stored in
    `/data/beatsaber/chroma/settings.ini` (missing file or key = PC's default), shown and toggled from a **Chroma**
    button in CustomMaps' mod menu (`custommaps_add_menu_button`, a screen presented on

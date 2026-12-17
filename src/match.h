@@ -22,5 +22,11 @@ void match_add(const void *item, int kind, int index);
 // The Chroma data of a matched object (notes, bombs, walls, arcs, chains; chain links once added), or NULL.
 const ChObjectData *match_object_data(const void *item);
 
+// The Chroma data of a basic event: 1 with *out, 0 if it has none (or is unknown), -1 if its data was dropped for a
+// bad value (PC: no record at all).
+int match_event_data(const void *event, const ChEventData **out);
+// The BasicBeatmapEventData of a BeatmapData, in its list order (time order): a pages_realloc array for pages_free.
+// 0, or -1 (not a BeatmapData, or out of memory).
+int match_basic_events(void *beatmap_data, void ***events, int *n);
 // Changes each time a level's data is joined: per-level caches of game objects reset when it does.
 unsigned match_generation(void);
