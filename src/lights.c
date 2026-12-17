@@ -1,18 +1,24 @@
-// Light event colors, as PC Chroma 2.9.20 (Lighting/ChromaLightSwitchEventEffect.cs, Colorizer/LightColorizer.cs).
+// Light event colors, as PC Chroma 2.9.20 (Lighting/ChromaLightSwitchEventEffect.cs, Lighting/ChromaIDColorTween.cs,
+// Colorizer/LightColorizer.cs).
 //
-// PC replaces each LightSwitchEventEffect with ChromaLightSwitchEventEffect. Here, for levels with Chroma active, the
-// effect's two event handlers (HandleColorChangeBeatmapEvent, HandleColorBoostBeatmapEvent) are replaced by a port of
-// Chroma's BasicCallback / BoostCallback / Refresh. They drive the effect's own ColorTween and SetColor, so one tween
-// covers the effect's lights (PC keeps one per light; steps 9 and 10 need that for lightID and easings).
+// PC replaces each LightSwitchEventEffect with ChromaLightSwitchEventEffect, which keeps one ChromaIDColorTween per
+// light. Here, for levels with Chroma active, the effect's two event handlers (HandleColorChangeBeatmapEvent,
+// HandleColorBoostBeatmapEvent) are replaced by a port of Chroma's BasicCallback / BoostCallback / Refresh, and each
+// light of the effect's group gets its own tween, run here: started, resumed and killed as the game's Tween is, and
+// updated after the song-time TweeningManager's LateUpdate, setting the light through its ColorWasSet.
 //
 // - Each event resolves its Chroma record (every event has one on PC; events whose data was dropped for a bad value
 //   have none and keep the current colors). A color colorizes the effect (all four colors: light 0/1, boost 0/1);
 //   no color resets it to the scheme's.
+// - lightID (step 9) selects the lights refreshed by the event: Chroma's table for the environment maps an id to an
+//   index in the light group (lightids.c); without an entry the id is the index. The other lights keep their tween.
 // - Normal color = colorizer color * the ColorSO's multiplier (MultipliedColorSO._multiplierColor, else white);
 //   highlight color likewise with the highlight multipliers; white (ColorW) events keep ColorManager's colors.
-// - Off (0) always uses light color 0 at the off intensity; fades (4, 8, 12) look at the next event of the type and
-//   take its own color (or the scheme's when it has none).
-// - Boost on/off recomputes the current event's colors (PC: Refresh(false)) instead of the game's saved alternatives.
+// - Off (0) always uses light color 0 at the off intensity; fades (4, 8, 12) look at the next event of the type that
+//   reaches the light (its lightID names the light's Chroma id, or it has none) and take its own color (or the
+//   scheme's when it has none).
+// - Flashes and fades use the event's easing and lerpType (Heck's easings; RGB or HSV), else Chroma's defaults.
+// - Boost on/off recomputes each light's previous event (PC: Refresh(false)).
 // - Strobe filter: the events BeatmapDataStrobeFilterTransform makes get the record of the event that ends their
 //   streak (CustomJSONData's StrobeFilterCustomify); see the strobe filter section.
 
@@ -25,6 +31,8 @@
 
 #include "bridge/hook.h"
 #include "bridge/il2cpp_bridge.h"
+#include "easings.h"
+#include "lightids.h"
 #include "log.h"
 #include "match.h"
 #include "pages.h"
@@ -42,16 +50,16 @@
 #define EFFECT_HIGHLIGHT_COLOR0_B 0x50
 #define EFFECT_HIGHLIGHT_COLOR1_B 0x58
 #define EFFECT_OFF_INTENSITY     0x60
+#define EFFECT_LIGHT_ON_START    0x64 // _lightOnStart
+#define EFFECT_LIGHTS_ID         0x68 // _lightsID
+#define EFFECT_LIGHT_MANAGER     0x70 // _lightManager
 #define EFFECT_TWEENING_MANAGER  0x80
 #define EFFECT_COLOR_MANAGER     0x88
 #define EFFECT_COLOR_TWEEN       0x90
+#define MANAGER_DID_CHANGE       0x40 // LightWithIdManager._didChangeSomeColorsThisFrame
 #define MULT_BASE                0x18 // MultipliedColorSO._baseColor
 #define MULT_MULTIPLIER          0x20 // MultipliedColorSO._multiplierColor
 #define SIMPLE_COLOR             0x18 // SimpleColorSO._color
-#define TWEEN_DURATION           0x30 // Tween._duration
-#define TWEEN_EASE               0x40 // Tween._easeType
-#define TWEEN_FROM               0x48 // Tween<Color>.fromValue
-#define TWEEN_TO                 0x58 // Tween<Color>.toValue
 #define ITEM_TIME                0x10 // BeatmapDataItem.time
 #define EVENT_NEXT_SAME_TYPE     0x28 // BeatmapEventData.nextSameTypeEventData
 #define EVENT_TYPE               0x34 // BasicBeatmapEventData.basicBeatmapEventType
@@ -59,37 +67,63 @@
 #define EVENT_FLOAT_VALUE        0x3C
 #define BOOST_ON                 0x30 // ColorBoostBeatmapEventData.boostColorsAreOn
 
-// Tweening.EaseType (Tweening.dll: None = 0, Linear = 1).
-#define EASE_LINEAR    1
-#define EASE_OUT_CUBIC 9
-#define EASE_OUT_EXPO  18
+// Tweening.Tween's constants (Tween<T>.Update, isComplete), read from the game at start.
+#define RVA_TWEEN_ONE     0x0327EFC4 // progress at which a tween is complete (1)
+#define RVA_TWEEN_EPSILON 0x0327F014 // added to the duration when clamping the elapsed time (kEpsilon)
+
+// Heck easings (ChEasing) Chroma uses by default.
+#define EASE_LINEAR    0
+#define EASE_OUT_CUBIC 6
+#define EASE_OUT_EXPO  21
 
 enum { COLOR0, COLOR1, COLOR_W };
 
-static const MethodInfo *m_set_color, *m_color_for_type, *m_kill, *m_force_on_update, *m_set_start_end, *m_restart,
-    *m_resume;
+static const MethodInfo *m_color_for_type, *m_kill, *m_get_time;
 static Il2CppClass *g_multiplied_class, *g_simple_class;
+static float g_tween_one = 1.0f, g_tween_epsilon = 0.001f;
 
-// ---- per-effect state ----------------------------------------------------------------------------------------------
+// ---- per-effect and per-light state -------------------------------------------------------------------------------
+
+// ChromaIDColorTween: the light's color tween (Tween<Color> fields and Chroma's).
+typedef struct LightTween {
+    void *light;      // ILightWithId
+    int id;           // Chroma id (the table's key for the light's index, else 0)
+    void *prev_event; // PreviousEvent
+    Color from, to;
+    float start, duration, progress;
+    int8_t easing;    // ChEasing
+    int8_t lerp;      // 0 RGB, 1 HSV
+    uint8_t started, killed;
+    uint8_t running;  // in the tweening manager's active tweens
+} LightTween;
 
 #define EFFECTS_CAP 128
+#define POOL_CAP    16384 // light tweens per level
 
 typedef struct Effect {
     void *effect;          // LightSwitchEventEffect
-    void *prev_event;      // ChromaIDColorTween.PreviousEvent
+    void *manager;         // its LightWithIdManager
+    void *tweening;        // its (song-time) TweeningManager
+    const MethodInfo *get_time; // its GetTime
+    int lights_id;
     uint8_t boost;         // _usingBoostColors
     uint8_t has_custom;    // LightColorizer._colors (all four set alike by events)
     Color custom;
     void *original[4];     // SimpleColorSO of light 0, 1, boost 0, boost 1
     Color light_mult[4];   // multipliers of light 0, 1, boost 0, boost 1
     Color high_mult[4];    // multipliers of highlight 0, 1, boost 0, boost 1
+    LightTween *lights;    // the group's lights, in their order (registration order)
+    int n_lights, cap;
 } Effect;
 
 static Effect g_effects[EFFECTS_CAP];
 static int g_n_effects;
 static unsigned g_effects_generation = ~0u;
-static int g_logged_full, g_logged_ease;
-static int g_handled, g_colored, g_colored_legacy, g_dropped; // per level, logged when the next one starts
+static LightTween *g_pool;
+static int g_pool_used;
+static int g_logged_full, g_logged_pool;
+// Per level, logged when the next one starts.
+static int g_handled, g_colored, g_colored_legacy, g_dropped, g_with_ids, g_ids_missing;
 
 static Color mul(Color a, Color b) { return (Color){a.r * b.r, a.g * b.g, a.b * b.b, a.a * b.a}; }
 
@@ -121,27 +155,87 @@ static void color_so(void *so, Color *mult, void **base)
     }
 }
 
+static void level_changed(void)
+{
+    if (g_handled)
+        LOG("lights: last level: %d events handled by %d light effects: %d with a color (%d legacy), %d with dropped "
+            "data, %d with lightIDs (%d ids naming no light)",
+            g_handled, g_n_effects, g_colored, g_colored_legacy, g_dropped, g_with_ids, g_ids_missing);
+    g_handled = g_colored = g_colored_legacy = g_dropped = g_with_ids = g_ids_missing = 0;
+    g_effects_generation = match_generation();
+    g_n_effects = 0;
+    g_pool_used = 0;
+}
+
+static Color normal_color(Effect *e, int32_t value);
+
+// The effect's lights, as they are now: lights that registered since get a tween (PC: RegisterLight), off unless
+// _lightOnStart. Their color isn't set here (on PC the light manager's color overrides it right after).
+static void sync_lights(Effect *e)
+{
+    void **items;
+    int n = lightids_group(e->manager, e->lights_id, &items);
+    if (n <= e->n_lights)
+        return;
+    if (n > e->cap) {
+        int cap = n * 2 > 32 ? n * 2 : 32;
+        if (!g_pool || g_pool_used + cap > POOL_CAP) {
+            if (!g_logged_pool++)
+                LOG("lights: more than %d lights: the rest keep their color", POOL_CAP);
+            n = e->cap;
+            if (n <= e->n_lights)
+                return;
+        } else {
+            LightTween *t = &g_pool[g_pool_used];
+            g_pool_used += cap;
+            if (e->n_lights)
+                memcpy(t, e->lights, (size_t)e->n_lights * sizeof *t);
+            e->lights = t;
+            e->cap = cap;
+        }
+    }
+    Color c = normal_color(e, 0);
+    if (!F(e->effect, EFFECT_LIGHT_ON_START, uint8_t))
+        c = with_alpha(c, F(e->effect, EFFECT_OFF_INTENSITY, float));
+    for (int i = e->n_lights; i < n; i++) {
+        LightTween *t = &e->lights[i];
+        memset(t, 0, sizeof *t);
+        t->light = items[i];
+        t->id = lightids_reverse(e->manager, e->lights_id, i);
+        t->from = t->to = c;
+        t->killed = 1;
+    }
+    e->n_lights = n;
+}
+
 static Effect *effect_state(void *effect)
 {
-    if (g_effects_generation != match_generation()) {
-        if (g_handled)
-            LOG("lights: last level: %d events handled by %d light effects: %d with a color (%d legacy), %d with dropped "
-                "data", g_handled, g_n_effects, g_colored, g_colored_legacy, g_dropped);
-        g_handled = g_colored = g_colored_legacy = g_dropped = 0;
-        g_effects_generation = match_generation();
-        g_n_effects = 0;
-    }
+    if (g_effects_generation != match_generation())
+        level_changed();
     for (int i = 0; i < g_n_effects; i++)
-        if (g_effects[i].effect == effect)
+        if (g_effects[i].effect == effect) {
+            sync_lights(&g_effects[i]);
             return &g_effects[i];
+        }
     if (g_n_effects == EFFECTS_CAP) {
         if (!g_logged_full++)
             LOG("lights: more than %d light effects: the rest keep the game's colors", EFFECTS_CAP);
         return NULL;
     }
+    if (!g_pool) {
+        g_pool = pages_realloc(NULL, POOL_CAP * sizeof *g_pool);
+        if (!g_pool)
+            LOG("lights: no memory for light tweens");
+    }
     Effect *e = &g_effects[g_n_effects++];
     memset(e, 0, sizeof *e);
     e->effect = effect;
+    e->manager = F(effect, EFFECT_LIGHT_MANAGER, void *);
+    e->tweening = F(effect, EFFECT_TWEENING_MANAGER, void *);
+    e->get_time = e->tweening ? il2cpp.class_get_method_from_name(bridge_object_class(e->tweening), "GetTime", 0) : NULL;
+    if (!e->get_time || !e->get_time->methodPointer)
+        e->get_time = m_get_time;
+    e->lights_id = F(effect, EFFECT_LIGHTS_ID, int32_t);
     static const int light_off[4] = {EFFECT_LIGHT_COLOR0, EFFECT_LIGHT_COLOR1, EFFECT_LIGHT_COLOR0_B,
                                      EFFECT_LIGHT_COLOR1_B};
     static const int high_off[4] = {EFFECT_HIGHLIGHT_COLOR0, EFFECT_HIGHLIGHT_COLOR1, EFFECT_HIGHLIGHT_COLOR0_B,
@@ -151,11 +245,13 @@ static Effect *effect_state(void *effect)
         color_so(F(effect, light_off[i], void *), &e->light_mult[i], &e->original[i]);
         color_so(F(effect, high_off[i], void *), &e->high_mult[i], &unused);
     }
-    if (!g_logged_ease++) {
-        void *tween = F(effect, EFFECT_COLOR_TWEEN, void *);
-        LOG("lights: the game's light tween starts with ease type %d (Linear expected: %d)",
-            tween ? F(tween, TWEEN_EASE, int32_t) : -1, EASE_LINEAR);
-    }
+    // The effect's own tween drives the whole group through SetColorForId: it must not run any more.
+    void *tween = F(effect, EFFECT_COLOR_TWEEN, void *);
+    if (tween)
+        ((void (*)(void *, const MethodInfo *))m_kill->methodPointer)(tween, m_kill);
+    if (e->manager)
+        lightids_check(e->manager);
+    sync_lights(e);
     return e;
 }
 
@@ -218,27 +314,122 @@ static Color scheme_normal_color(Effect *e, int32_t value)
     return mul(base, e->light_mult[i]);
 }
 
-// ---- tween ---------------------------------------------------------------------------------------------------------
+// ---- light tweens (Tween<Color> and ChromaIDColorTween) ------------------------------------------------------------
 
-static void call0(const MethodInfo *m, void *self) { ((void (*)(void *, const MethodInfo *))m->methodPointer)(self, m); }
-
-static void set_color(Effect *e, Color c)
+static float song_time(Effect *e)
 {
-    ((void (*)(void *, Color, const MethodInfo *))m_set_color->methodPointer)(e->effect, c, m_set_color);
+    return e->tweening ? ((float (*)(void *, const MethodInfo *))e->get_time->methodPointer)(e->tweening, e->get_time)
+                       : 0.0f;
 }
 
-static void tween_start(Effect *e, void *tween, const MethodInfo *m)
+static void tween_set_color(Effect *e, LightTween *t, Color c) // ChromaIDColorTween.SetColor
 {
-    void *manager = F(e->effect, EFFECT_TWEENING_MANAGER, void *);
-    if (manager)
-        ((void *(*)(void *, void *, void *, uint8_t, const MethodInfo *))m->methodPointer)(manager, tween, e->effect, 0,
-                                                                                         m);
+    if (!t->light || !lightids_is_registered(t->light))
+        return;
+    if (e->manager)
+        F(e->manager, MANAGER_DID_CHANGE, uint8_t) = 1;
+    lightids_color_was_set(t->light, c);
 }
 
-// ChromaLightSwitchEventEffect.Refresh(hard, null, event) for the effect's tween; CheckNextEventForFadeBetter.
-static void check_next_fade(Effect *e, void *tween, void *event, int hard)
+static Color tween_value(const LightTween *t, float progress) // ChromaIDColorTween.GetValue
 {
-    void *next = F(event, EVENT_NEXT_SAME_TYPE, void *);
+    float p = heck_ease(progress, t->easing);
+    return t->lerp == 1 ? lerp_hsv(t->from, t->to, p) : lerp_rgb(t->from, t->to, p);
+}
+
+static void tween_force_update(Effect *e, LightTween *t) { tween_set_color(e, t, tween_value(t, t->progress)); }
+
+// TweeningManager.RestartTween / ResumeTween (Tween.Restart / Resume: started and killed cleared).
+static void tween_restart(Effect *e, LightTween *t)
+{
+    t->start = song_time(e);
+    t->progress = 0;
+    t->started = t->killed = 0;
+    t->running = 1;
+}
+
+static void tween_resume(LightTween *t)
+{
+    t->started = t->killed = 0;
+    t->running = 1;
+}
+
+// Tween<Color>.Update(currentTime), then the manager drops the tween once complete.
+static void tween_update(Effect *e, LightTween *t, float now)
+{
+    float elapsed = now - t->start, end = t->duration + g_tween_epsilon;
+    if (elapsed > end)
+        elapsed = end;
+    if (!t->started && elapsed > 0)
+        t->started = 1;
+    t->progress = t->duration > 0 ? (elapsed > 0 ? elapsed : 0) / t->duration : g_tween_one;
+    tween_force_update(e, t);
+    if (t->progress >= g_tween_one)
+        t->running = 0;
+}
+
+// After TweeningManager.LateUpdate: the running light tweens of the effects it times.
+static void tick(void *tweening)
+{
+    if (g_effects_generation != match_generation() || !match_map())
+        return;
+    float now = 0;
+    int have_now = 0;
+    for (int i = 0; i < g_n_effects; i++) {
+        Effect *e = &g_effects[i];
+        if (e->tweening != tweening)
+            continue;
+        for (int k = 0; k < e->n_lights; k++) {
+            LightTween *t = &e->lights[k];
+            if (!t->running)
+                continue;
+            if (t->killed) { // removed without an update
+                t->running = 0;
+                continue;
+            }
+            if (!have_now++)
+                now = song_time(e);
+            tween_update(e, t, now);
+        }
+    }
+}
+
+// ---- refresh -------------------------------------------------------------------------------------------------------
+
+static int names_id(const ChEventData *d, int id)
+{
+    const ChMap *m = match_map();
+    for (int i = 0; m && i < d->lightid_n; i++)
+        if (m->ids[d->lightid_off + i] == id)
+            return 1;
+    return 0;
+}
+
+// The next event of the same type for a light (PC: ChromaEventData.NextSameTypeEvent[tween.Id], else [-1]): the first
+// later event of the type whose lightID names the light's id or that has no lightID; events whose data was dropped
+// don't count. Resolved for several lights at once, scanning until each has one.
+static void next_events(void *event, LightTween **sel, int n_sel, void **out)
+{
+    int pending = n_sel;
+    for (int i = 0; i < n_sel; i++)
+        out[i] = NULL;
+    for (void *n = F(event, EVENT_NEXT_SAME_TYPE, void *); n && pending; n = F(n, EVENT_NEXT_SAME_TYPE, void *)) {
+        const ChEventData *d;
+        int r = match_event_data(n, &d);
+        if (r < 0)
+            continue;
+        int plain = r == 0 || !(d->has & CH_E_LIGHTID);
+        for (int i = 0; i < n_sel; i++)
+            if (!out[i] && (plain || names_id(d, sel[i]->id))) {
+                out[i] = n;
+                pending--;
+            }
+    }
+}
+
+// CheckNextEventForFadeBetter for one light.
+static void check_next_fade(Effect *e, LightTween *t, void *event, void *next, int hard, int8_t easing, int8_t lerp)
+{
     if (!next || !is_fade(F(next, EVENT_VALUE, int32_t)))
         return;
     int32_t value = F(event, EVENT_VALUE, int32_t), next_value = F(next, EVENT_VALUE, int32_t);
@@ -253,63 +444,84 @@ static void check_next_fade(Effect *e, void *tween, void *event, int hard)
         next_color = scheme_normal_color(e, next_value);
     }
     next_color = mult_alpha(next_color, next_fvalue);
-    Color prev = F(tween, TWEEN_TO, Color);
+    Color prev = t->to;
     if (value == 0)
         prev = with_alpha(next_color, 0);
     else if (!is_fixed_duration(value))
         prev = mult_alpha(normal_color(e, value), fvalue);
-    F(tween, TWEEN_FROM, Color) = prev;
-    F(tween, TWEEN_TO, Color) = next_color;
-    call0(m_force_on_update, tween);
+    t->from = prev;
+    t->to = next_color;
+    tween_force_update(e, t);
     if (!hard)
         return;
-    ((void (*)(void *, float, float, const MethodInfo *))m_set_start_end->methodPointer)(
-        tween, F(event, ITEM_TIME, float), F(next, ITEM_TIME, float), m_set_start_end);
-    F(tween, TWEEN_EASE, int32_t) = EASE_LINEAR;
-    tween_start(e, tween, m_resume);
+    t->start = F(event, ITEM_TIME, float); // SetStartTimeAndEndTime
+    t->duration = F(next, ITEM_TIME, float) - t->start;
+    t->easing = easing >= 0 ? easing : EASE_LINEAR;
+    t->lerp = lerp >= 0 ? lerp : 0;
+    tween_resume(t);
 }
 
-static void refresh(Effect *e, int hard, void *event)
+#define SELECT_CAP 1024
+
+// ChromaLightSwitchEventEffect.Refresh: sel = the selected lights (NULL: all of the effect's); easing and lerp -1
+// when the event has none.
+static void refresh(Effect *e, int hard, LightTween **sel, int n_sel, void *event, int8_t easing, int8_t lerp)
 {
-    void *tween = F(e->effect, EFFECT_COLOR_TWEEN, void *);
-    if (!tween)
-        return;
-    if (hard)
-        e->prev_event = event;
-    else if (!(event = e->prev_event))
-        return;
-    int32_t value = F(event, EVENT_VALUE, int32_t);
-    float fvalue = F(event, EVENT_FLOAT_VALUE, float), off = F(e->effect, EFFECT_OFF_INTENSITY, float);
-    Color from, to;
-    switch (value) {
-    case 0:
-    case 1: case 5: case 9:
-    case 4: case 8: case 12:
-        if (hard)
-            call0(m_kill, tween);
-        from = value == 0 ? with_alpha(normal_color(e, 0), off * fvalue) : mult_alpha(normal_color(e, value), fvalue);
-        F(tween, TWEEN_FROM, Color) = from;
-        F(tween, TWEEN_TO, Color) = from;
-        set_color(e, from);
-        check_next_fade(e, tween, event, hard);
-        break;
-    case 2: case 6: case 10:
-    case 3: case 7: case 11: case -1: {
-        int flash = value == 2 || value == 6 || value == 10;
-        from = mult_alpha(highlight_color(e, value), fvalue);
-        to = flash ? mult_alpha(normal_color(e, value), fvalue) : with_alpha(normal_color(e, value), off * fvalue);
-        F(tween, TWEEN_FROM, Color) = from;
-        F(tween, TWEEN_TO, Color) = to;
-        call0(m_force_on_update, tween);
-        if (hard) {
-            F(tween, TWEEN_DURATION, float) = flash ? 0.6f : 1.5f;
-            F(tween, TWEEN_EASE, int32_t) = flash ? EASE_OUT_CUBIC : EASE_OUT_EXPO;
-            tween_start(e, tween, m_restart);
-        }
-        break;
+    static LightTween *all[SELECT_CAP];
+    static void *nexts[SELECT_CAP];
+    if (!sel) {
+        n_sel = e->n_lights < SELECT_CAP ? e->n_lights : SELECT_CAP;
+        for (int i = 0; i < n_sel; i++)
+            all[i] = &e->lights[i];
+        sel = all;
     }
-    default:
-        break;
+    // The fade check needs each light's next event: found for all selected lights at once (for a hard refresh, all
+    // share the event; a soft one is per light's own previous event).
+    if (hard)
+        next_events(event, sel, n_sel, nexts);
+    float off = F(e->effect, EFFECT_OFF_INTENSITY, float);
+    for (int k = 0; k < n_sel; k++) {
+        LightTween *t = sel[k];
+        void *prev;
+        if (hard) {
+            t->prev_event = prev = event;
+        } else {
+            if (!t->prev_event)
+                return; // as PC: a light without a previous event ends the whole refresh
+            prev = t->prev_event;
+            next_events(prev, &t, 1, &nexts[k]);
+        }
+        int32_t value = F(prev, EVENT_VALUE, int32_t);
+        float fvalue = F(prev, EVENT_FLOAT_VALUE, float);
+        switch (value) {
+        case 0:
+        case 1: case 5: case 9:
+        case 4: case 8: case 12: {
+            if (hard)
+                t->killed = 1;
+            Color c = value == 0 ? with_alpha(normal_color(e, 0), off * fvalue) : mult_alpha(normal_color(e, value), fvalue);
+            t->from = t->to = c;
+            tween_set_color(e, t, c);
+            check_next_fade(e, t, prev, nexts[k], hard, easing, lerp);
+            break;
+        }
+        case 2: case 6: case 10:
+        case 3: case 7: case 11: case -1: {
+            int flash = value == 2 || value == 6 || value == 10;
+            t->from = mult_alpha(highlight_color(e, value), fvalue);
+            t->to = flash ? mult_alpha(normal_color(e, value), fvalue) : with_alpha(normal_color(e, value), off * fvalue);
+            tween_force_update(e, t);
+            if (hard) {
+                t->duration = flash ? 0.6f : 1.5f;
+                t->easing = easing >= 0 ? easing : flash ? EASE_OUT_CUBIC : EASE_OUT_EXPO;
+                t->lerp = lerp >= 0 ? lerp : 0;
+                tween_restart(e, t);
+            }
+            break;
+        }
+        default:
+            break;
+        }
     }
 }
 
@@ -326,6 +538,10 @@ static void hook_color_change(void *self, void *event, const MethodInfo *mi)
         orig_color_change(self, event, mi);
         return;
     }
+    static LightTween *sel[SELECT_CAP];
+    LightTween **selp = NULL;
+    int n_sel = 0;
+    int8_t easing = -1, lerp = -1;
     const ChEventData *d;
     int r = match_event_data(event, &d);
     g_handled++;
@@ -336,10 +552,26 @@ static void hook_color_change(void *self, void *event, const MethodInfo *mi)
             g_colored++;
             g_colored_legacy += (d->has & CH_E_LEGACY) != 0;
         }
+        if (r == 1 && (d->has & CH_E_LIGHTID)) { // LightColorizer.GetLightWithIds
+            const ChMap *m = match_map();
+            g_with_ids++;
+            selp = sel;
+            for (int i = 0; i < d->lightid_n && n_sel < SELECT_CAP; i++) {
+                int index = lightids_index(e->manager, e->lights_id, m->ids[d->lightid_off + i]);
+                if (index >= 0 && index < e->n_lights)
+                    sel[n_sel++] = &e->lights[index];
+                else
+                    g_ids_missing++;
+            }
+        }
+        if (r == 1 && (d->has & CH_E_EASING))
+            easing = d->easing;
+        if (r == 1 && (d->has & CH_E_LERP))
+            lerp = d->lerp;
     } else {
         g_dropped++;
     }
-    refresh(e, 1, event);
+    refresh(e, 1, selp, n_sel, event, easing, lerp);
 }
 
 // ChromaLightSwitchEventEffect.BoostCallback.
@@ -354,7 +586,16 @@ static void hook_color_boost(void *self, void *event, const MethodInfo *mi)
     if (on == e->boost)
         return;
     e->boost = on;
-    refresh(e, 0, NULL);
+    refresh(e, 0, NULL, 0, NULL, -1, -1);
+}
+
+typedef void (*late_update_fn)(void *self, const MethodInfo *mi);
+static late_update_fn orig_tweening_late_update;
+
+static void hook_tweening_late_update(void *self, const MethodInfo *mi)
+{
+    orig_tweening_late_update(self, mi);
+    tick(self);
 }
 
 // ---- strobe filter -------------------------------------------------------------------------------------------------
@@ -478,22 +719,24 @@ int lights_install_hooks(void)
 {
     g_multiplied_class = bridge_find_class(NULL, "", "MultipliedColorSO");
     g_simple_class = bridge_find_class(NULL, "", "SimpleColorSO");
-    m_set_color = bridge_find_method(NULL, "", "LightSwitchEventEffect", "SetColor", 1);
     m_color_for_type = bridge_find_method_rva(NULL, "", "ColorManager", 0x01B9C090);
     m_kill = bridge_find_method(NULL, "Tweening", "Tween", "Kill", 0);
-    m_set_start_end = bridge_find_method(NULL, "Tweening", "Tween", "SetStartTimeAndEndTime", 2);
-    m_force_on_update = bridge_find_method(NULL, "Tweening", "ColorTween", "ForceOnUpdate", 0); // in Tween<Color>
-    m_restart = bridge_find_method(NULL, "Tweening", "TweeningManager", "RestartTween", 3);
-    m_resume = bridge_find_method(NULL, "Tweening", "TweeningManager", "ResumeTween", 3);
-    if (!g_multiplied_class || !g_simple_class || !m_set_color || !m_color_for_type || !m_kill || !m_set_start_end ||
-        !m_force_on_update || !m_restart || !m_resume) {
+    m_get_time = bridge_find_method(NULL, "Tweening", "SongTimeTweeningManager", "GetTime", 0);
+    if (!g_multiplied_class || !g_simple_class || !m_color_for_type || !m_kill || !m_get_time) {
         LOG("lights: game methods not found: lights keep the game's colors");
         return 1;
     }
-    int failed = hook_method("", "LightSwitchEventEffect", "HandleColorChangeBeatmapEvent", 1,
-                             (void *)hook_color_change, (void **)&orig_color_change) +
-                 hook_method("", "LightSwitchEventEffect", "HandleColorBoostBeatmapEvent", 1,
-                             (void *)hook_color_boost, (void **)&orig_color_boost);
+    g_tween_one = *(const float *)(il2cpp_module.base + RVA_TWEEN_ONE);
+    g_tween_epsilon = *(const float *)(il2cpp_module.base + RVA_TWEEN_EPSILON);
+    LOG("lights: Tween constants: complete at %g, epsilon %g", g_tween_one, g_tween_epsilon);
+    int failed = hook_method("Tweening", "TweeningManager", "LateUpdate", 0, (void *)hook_tweening_late_update,
+                             (void **)&orig_tweening_late_update);
+    if (failed)
+        return failed; // without the tick the light tweens wouldn't run: leave the game's handlers alone
+    failed = hook_method("", "LightSwitchEventEffect", "HandleColorChangeBeatmapEvent", 1, (void *)hook_color_change,
+                         (void **)&orig_color_change) +
+             hook_method("", "LightSwitchEventEffect", "HandleColorBoostBeatmapEvent", 1, (void *)hook_color_boost,
+                         (void **)&orig_color_boost);
     if (failed)
         return failed;
     // The strobe filter: without this hook its events keep no record (they reset colors to the scheme's).

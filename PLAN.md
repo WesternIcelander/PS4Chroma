@@ -14,7 +14,7 @@ arc, chain, wall and light event (v2 `_customData._color`, v3/v4 `customData.col
 | Repository | ✅ Submodules for the bridge and CustomMaps, `.gitignore`, `CLAUDE.md` |
 | Plan | ✅ Agreed with Siggi, 2026-12-17 |
 | Recon | ✅ Step 1: `docs/recon/` |
-| Plugin code | ✅ Step 8: colors notes, bombs, arcs, chains, walls (with their reflections, cut effects, wall sparks and sabers on cut) and light events of custom levels, with PC Chroma's settings on a Chroma screen in the mod menu. Next: step 9 (single lights) |
+| Plugin code | ✅ Step 9: colors notes, bombs, arcs, chains, walls (with their reflections, cut effects, wall sparks and sabers on cut) and light events of custom levels, with PC Chroma's settings on a Chroma screen in the mod menu, and single lights (`lightID`) through Chroma's light id tables. Next: step 10 (gradients) |
 
 ## Environment
 
@@ -245,9 +245,30 @@ icalls; don't build Tasks in C.
      scheme's red with Disable Note Coloring while its lights stayed purple; Deep Breath in Zen Mode kept its 120
      walls (seen by Siggi). One crash while testing, not reproduced: no Chroma log line after the click, which came
      right after FPFC clicks sent while the game was still on its way back to the menu.
-9. **Single lights (`lightID`).** Events that name light ids change only those lights, using the light id tables
-   (step 1). First a log-only dump per environment (each light group: count, object paths, positions) to compare
-   with Chroma's tables; then check two environments with screenshots.
+9. ✅ **Single lights (`lightID`).** Done 2026-12-17. Events that name light ids change only those lights, using the
+   light id tables (step 1).
+   - `src/lightid_tables.c` is generated from Heck's `LightIDTables/*.json` (MIT) by `tools/gen-lightid-tables.js`
+     (23 environments). `src/lightids.c`: the environment is the light manager's scene name; table lookups as PC
+     (id → index, else the id itself; a light's Chroma id = the first key with its index, else 0).
+   - Registration as PC's `LightWithIdRegisterer`: on Chroma levels a light that unregisters stays in its group
+     (only marked unregistered) and keeps its place when it registers again. As on PC, where these patches come with
+     the level's container, this starts with the level's first `LightSwitchEventEffect.Start`: lights that leave
+     before (the BeatLine pool's 16 prewarmed lights, 24 in all) are removed as in the game. Without that,
+     DragonsEnvironment's group 5 started with 16 BeatLines and ids 1-4 named BeatLines instead of the glow lines
+     and neon tubes.
+   - `src/lights.c` now runs one tween per light (ChromaIDColorTween), in C: Tween<Color> timing (constants read
+     from the game), updated after the song-time TweeningManager's LateUpdate, set through each light's ColorWasSet
+     when it is registered. The effect's own tween is killed. Per light: previous event, fade target = the next
+     event of the type whose lightID names the light or has none; PC's soft-refresh quirk (a light without a
+     previous event ends the refresh) kept. The event's `easing` and `lerpType` are applied already (Heck's
+     easings and Unity's HSV conversion in `src/easings.c`); gradients stay for step 10.
+   - Once per environment the log compares each group's light count with the table; with the folder
+     `/data/beatsaber/chroma/lights/` present, the groups (class, path, position, Chroma id) go to
+     `<environment>.tsv` there.
+   - Console: DragonsEnvironment (Abyss Watchers, 10864 lightID events in the first minute, 0 ids naming no light)
+     and DefaultEnvironment (Nobody's Christmas!) match their tables in every group; the dump confirmed the laser
+     pairs, glow lines and neon tubes by name. Screenshots show single lasers and ring segments lit on their own.
+     Respectless (no lightID) unchanged.
 10. **Gradients and easing.** `_lightGradient` (duration, start and end colors, easing) and v3 transition
     `easing` / `lerpType`.
 11. **Rings and lasers.** Ring rotation and zoom keys (`_rotation`, `_step`, `_prop`, `_speed`, `_direction`,
@@ -273,7 +294,8 @@ icalls; don't build Tasks in C.
 2. **Inlined color code.** PC Chroma patches small methods (e.g. `SetColor` calls) that the PS4 build may have
    inlined, so hooks move up to the callers, or icalls (`MaterialPropertyBlock.SetColor`) are swapped.
 3. **Light ids.** If PS4 environments register their lights in a different order from PC 1.40, `lightID` hits
-   the wrong lights. Checked in step 1; fallback: build the PS4 tables from the running game.
+   the wrong lights. Checked in step 1; fallback: build the PS4 tables from the running game. Step 9: the order
+   matches in Dragons and Default once the lights that leave during level setup are removed as on PC.
 4. **Frame time.** Per-object lookups and light updates on the main thread. Keep lookups O(1) and allocate nothing
    per frame.
 5. **Memory.** The plugin heap is small; tables are built per level and freed when it ends.
