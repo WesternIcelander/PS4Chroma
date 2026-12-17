@@ -19,6 +19,7 @@
 #include "walls.h"
 #include "lightids.h"
 #include "lights.h"
+#include "rings.h"
 #include "settings.h"
 #include "settings_ui.h"
 #include "log.h"
@@ -42,7 +43,8 @@ static void on_runtime_ready(void)
 {
     g_hooks_failed = level_install_hooks() + match_install_hooks() + notes_install_hooks() +
                      sabers_install_hooks() + walls_install_hooks() +
-                     lightids_install_hooks() + lights_install_hooks() + settings_ui_install_hooks();
+                     lightids_install_hooks() + lights_install_hooks() + rings_install_hooks() +
+                     settings_ui_install_hooks();
 }
 
 // Name lookup vs the offline dump, for every game method in the hook set.

@@ -24,6 +24,7 @@
 
 #include "lights.h"
 
+#include <math.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -120,9 +121,14 @@ typedef struct Effect {
     Color high_mult[4];    // multipliers of highlight 0, 1, boost 0, boost 1
     LightTween *lights;    // the group's lights, in their order (registration order)
     int n_lights, cap;
+    int prop_built;        // LightsPropagationGrouped, built on first use: groups of light indices
+    int n_groups, groups_off, members_off; // into g_prop (n_groups + 1 starts, then the members)
 } Effect;
 
 static Effect g_effects[EFFECTS_CAP];
+#define PROP_CAP 32768
+static int32_t g_prop[PROP_CAP]; // propagation groups of this level's effects
+static int g_prop_used;
 static int g_n_effects;
 static unsigned g_effects_generation = ~0u;
 static LightTween *g_pool;
@@ -130,6 +136,7 @@ static int g_pool_used;
 static int g_logged_full, g_logged_pool;
 // Per level, logged when the next one starts.
 static int g_handled, g_colored, g_colored_legacy, g_dropped, g_with_ids, g_ids_missing, g_gradients_started;
+static int g_with_prop, g_prop_failed;
 
 static Color mul(Color a, Color b) { return (Color){a.r * b.r, a.g * b.g, a.b * b.b, a.a * b.a}; }
 
@@ -165,14 +172,15 @@ static void level_changed(void)
 {
     if (g_handled)
         LOG("lights: last level: %d events handled by %d light effects: %d with a color (%d legacy), %d with dropped "
-            "data, %d with lightIDs (%d ids naming no light), %d gradients",
+            "data, %d with lightIDs (%d ids naming no light), %d gradients, %d with propIDs (%d failing as on PC)",
             g_handled, g_n_effects, g_colored, g_colored_legacy, g_dropped, g_with_ids, g_ids_missing,
-            g_gradients_started);
-    g_gradients_started = 0;
+            g_gradients_started, g_with_prop, g_prop_failed);
+    g_gradients_started = g_with_prop = g_prop_failed = 0;
     g_handled = g_colored = g_colored_legacy = g_dropped = g_with_ids = g_ids_missing = 0;
     g_effects_generation = match_generation();
     g_n_effects = 0;
     g_pool_used = 0;
+    g_prop_used = 0;
 }
 
 static Color normal_color(Effect *e, int32_t value);
@@ -641,6 +649,107 @@ static void refresh(Effect *e, int hard, LightTween **sel, int n_sel, void *even
     }
 }
 
+// ---- propagation groups (LightColorizer.LightsPropagationGrouped, for the deprecated propID) ----------------------
+
+#define RINGS_MANAGER_RINGS 0x40 // TrackLaneRingsManager._rings
+static Il2CppClass *g_rings_manager_class;
+
+// The ring (index in its manager, first manager first) whose transform is the light's or one of its parents', else -1.
+static int ring_index(void *transform, Il2CppArray *managers)
+{
+    int nm = managers ? (int)il2cpp.array_length(managers) : 0;
+    for (void *t = transform; t; t = unity_parent(t))
+        for (int m = 0; m < nm; m++) {
+            void *mgr = bridge_array_data(managers)[m];
+            Il2CppArray *rings = mgr ? F(mgr, RINGS_MANAGER_RINGS, Il2CppArray *) : NULL;
+            int n = rings ? (int)il2cpp.array_length(rings) : 0;
+            for (int i = 0; i < n; i++) {
+                void *ring = bridge_array_data(rings)[i];
+                if (ring && unity_transform(ring) == t)
+                    return i;
+            }
+        }
+    return -1;
+}
+
+// Groups by the rounded z of each MonoBehaviour light (rings: 1000 + the ring's index), in the order the keys first
+// appear (Dictionary order).
+static void build_propagation(Effect *e)
+{
+    e->prop_built = 1;
+    e->n_groups = 0;
+    int n = e->n_lights;
+    if (g_prop_used + 3 * n + 1 > PROP_CAP) {
+        LOG("lights: no room for propagation groups");
+        return;
+    }
+    static int32_t keys[4096], light_key[4096];
+    if (n > 4096)
+        n = 4096;
+    Il2CppArray *managers = g_rings_manager_class ? unity_find_objects(g_rings_manager_class) : NULL;
+    int n_keys = 0;
+    for (int i = 0; i < n; i++) {
+        void *light = e->lights[i].light;
+        light_key[i] = -1;
+        if (!lightids_is_mono_behaviour(light))
+            continue;
+        void *t = unity_transform(light);
+        if (!t)
+            continue;
+        int z = (int)rintf(unity_position(t).z); // Mathf.RoundToInt: half to even
+        int ring = ring_index(t, managers);
+        if (ring >= 0)
+            z = 1000 + ring;
+        int k;
+        for (k = 0; k < n_keys; k++)
+            if (keys[k] == z)
+                break;
+        if (k == n_keys)
+            keys[n_keys++] = z;
+        light_key[i] = k;
+    }
+    e->n_groups = n_keys;
+    e->groups_off = g_prop_used;
+    e->members_off = g_prop_used + n_keys + 1;
+    int at = e->members_off;
+    for (int k = 0; k < n_keys; k++) {
+        g_prop[e->groups_off + k] = at;
+        for (int i = 0; i < n; i++)
+            if (light_key[i] == k)
+                g_prop[at++] = i;
+    }
+    g_prop[e->groups_off + n_keys] = at;
+    g_prop_used = at;
+}
+
+// GetPropagationLightWithId(s): the lights of the groups named (duplicates once). Returns -1 where PC throws (an id
+// it can't convert, a negative id).
+static int select_propagation(Effect *e, const ChEventData *d, LightTween **sel, int cap)
+{
+    if (d->propid_bad)
+        return -1;
+    if (!e->prop_built)
+        build_propagation(e);
+    const ChMap *m = match_map();
+    int n = 0;
+    for (int i = 0; i < d->propid_n; i++) {
+        int id = m->ids[d->propid_off + i];
+        if (id < 0)
+            return -1;
+        if (id >= e->n_groups)
+            continue;
+        for (int k = g_prop[e->groups_off + id]; k < g_prop[e->groups_off + id + 1] && n < cap; k++) {
+            LightTween *t = &e->lights[g_prop[k]];
+            int dup = 0;
+            for (int j = 0; j < n && !dup; j++)
+                dup = sel[j] == t;
+            if (!dup)
+                sel[n++] = t;
+        }
+    }
+    return n;
+}
+
 // ---- hooks ---------------------------------------------------------------------------------------------------------
 
 typedef void (*handler_fn)(void *self, void *event, const MethodInfo *mi);
@@ -661,6 +770,15 @@ static void hook_color_change(void *self, void *event, const MethodInfo *mi)
     const ChEventData *d;
     int r = match_event_data(event, &d);
     g_handled++;
+    if (r == 1 && (d->has & CH_E_PROPID)) { // propID, deprecated: before lightID, which it then overrides
+        g_with_prop++;
+        n_sel = select_propagation(e, d, sel, SELECT_CAP);
+        if (n_sel < 0) { // PC throws here: the event does nothing
+            g_prop_failed++;
+            return;
+        }
+        selp = sel;
+    }
     if (r >= 0) { // a record: its gradient or color, else none
         int has = 0;
         Color c = {0, 0, 0, 0};
@@ -681,7 +799,7 @@ static void hook_color_change(void *self, void *event, const MethodInfo *mi)
         } else if (!gradient_active(e)) {
             e->has_custom = 0;
         }
-        if (r == 1 && (d->has & CH_E_LIGHTID)) { // LightColorizer.GetLightWithIds
+        if (r == 1 && (d->has & CH_E_LIGHTID) && !(d->has & CH_E_PROPID)) { // LightColorizer.GetLightWithIds
             const ChMap *m = match_map();
             g_with_ids++;
             selp = sel;
@@ -867,6 +985,7 @@ static int hook_method(const char *ns, const char *klass, const char *method, in
 int lights_install_hooks(void)
 {
     g_multiplied_class = bridge_find_class(NULL, "", "MultipliedColorSO");
+    g_rings_manager_class = bridge_find_class(NULL, "", "TrackLaneRingsManager");
     g_simple_class = bridge_find_class(NULL, "", "SimpleColorSO");
     m_color_for_type = bridge_find_method_rva(NULL, "", "ColorManager", 0x01B9C090);
     m_kill = bridge_find_method(NULL, "Tweening", "Tween", "Kill", 0);

@@ -43,6 +43,8 @@ static const MethodInfo *m_get_gameobject, *m_get_transform, *m_get_scene, *m_sc
 
 static int is_mb(void *light) { return il2cpp.class_is_assignable_from(g_mb_class, bridge_object_class(light)); }
 
+int lightids_is_mono_behaviour(void *light) { return light && is_mb(light); }
+
 int lightids_is_registered(void *light) { return is_mb(light) ? F(light, MB_REGISTERED, uint8_t) : F(light, LWI_REGISTERED, uint8_t); }
 
 static void set_registered(void *light, int on)

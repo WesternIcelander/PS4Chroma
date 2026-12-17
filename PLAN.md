@@ -14,7 +14,7 @@ arc, chain, wall and light event (v2 `_customData._color`, v3/v4 `customData.col
 | Repository | ✅ Submodules for the bridge and CustomMaps, `.gitignore`, `CLAUDE.md` |
 | Plan | ✅ Agreed with Siggi, 2026-12-17 |
 | Recon | ✅ Step 1: `docs/recon/` |
-| Plugin code | ✅ Step 10: colors notes, bombs, arcs, chains, walls (with their reflections, cut effects, wall sparks and sabers on cut) and light events of custom levels, with PC Chroma's settings on a Chroma screen in the mod menu, single lights (`lightID`) through Chroma's light id tables, gradients, easings and HSV fades. Next: step 11 (rings and lasers) |
+| Plugin code | ✅ Step 11: colors notes, bombs, arcs, chains, walls (with their reflections, cut effects, wall sparks and sabers on cut) and light events of custom levels, with PC Chroma's settings on a Chroma screen in the mod menu, single lights (`lightID`) through Chroma's light id tables, gradients, easings and HSV fades, rings, lasers and propID. Next: step 12 (robustness) |
 
 ## Environment
 
@@ -287,9 +287,23 @@ icalls; don't build Tasks in C.
       with `_color` ended one (65.04 s), as on PC. Domestic Drastic (BigMirrorEnvironment, 275 HSV fades): lights
       fade and flash. Every table index exists in Timbaland and BigMirror (BigMirror has more lights than its table
       names in four groups).
-11. **Rings and lasers.** Ring rotation and zoom keys (`_rotation`, `_step`, `_prop`, `_speed`, `_direction`,
-    `_counterSpin`, `_nameFilter`, `_reset`) and laser keys (`_lockPosition`, `_speed` / `_preciseSpeed`,
-    `_direction`).
+11. ✅ **Rings and lasers.** Done 2026-12-17. Ring rotation and zoom keys (`_rotation`, `_step`, `_prop`, `_speed`,
+    `_direction`, `_counterSpin`, `_nameFilter`, `_reset`) and laser keys (`_lockPosition`, `_speed` /
+    `_preciseSpeed`, `_direction`). `src/rings.c`, as PC's `*Chromafier` patches, on Chroma levels only:
+    - Ring rotation: the spawner's handler replaced by Chroma's (random step by the spawner's step type, name filter
+      against the spawner's name, direction, counter spin unless the name has "Big", reset, the v2 multipliers);
+      events whose data was dropped do nothing. The rotations run with a float propagation
+      (`ChromaRingsRotationEffect`): `AddRingRotationEffect` and `FixedUpdate` of the game's effect are rerouted.
+    - Ring zoom: step and speed from the event. Lasers (`LightRotationEventEffect`): Chroma's handler (speed x 20 x
+      direction, no `_rotationSpeedMultiplier`, as PC). Laser pairs: the game's `HandleBeatmapEvent` ported with
+      Chroma's `UpdateRotationData`, because the PS4 build inlines one of its two calls to it.
+    - `MovementBeatmapEventEffect`: the last event's step (along the two movement points) and speed.
+    - `_propID` (deprecated, in `lights.c`): PC's propagation groups (MonoBehaviour lights by rounded z, ring lights
+      1000 + ring index, in the order keys first appear), built on first use; it overrides `lightID`. Events PC
+      fails to convert (`propid_bad`, negative ids) do nothing, as the exception does there.
+    - Console: Beat Saber OST Megamix (Dragons): 166 ring rotations, 2 filtered out by name, 585 laser and 2925 laser
+      pair events, lasers swept out symmetrically. Art Of The Devil (Panic): 840 propID events (0 failing), a ring
+      reset, 17 zooms, 648 laser and 4536 laser pair events. No crash; Respectless unchanged.
 12. **Robustness.** Start every Chroma map in the library once (scripted through FPFC; log only, quit each level once
     its log lines are in): no crash, no unmatched objects, reading time and memory logged. Frame rate on the densest
     maps (the PS4 has little headroom), measured over a stretch of the level, then quit. Maps without Chroma,

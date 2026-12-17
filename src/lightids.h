@@ -21,7 +21,9 @@ int lightids_group(void *manager, int lights_id, void ***items);
 int lightids_index(void *manager, int lights_id, int id);
 int lightids_reverse(void *manager, int lights_id, int index);
 
-// ILightWithId: isRegistered, and ColorWasSet (the light's own override).
+// ILightWithId: a MonoBehaviour (LightWithIdMonoBehaviour; else LightWithIds.LightWithId), isRegistered, and
+// ColorWasSet (the light's own override).
+int lightids_is_mono_behaviour(void *light);
 int lightids_is_registered(void *light);
 void lightids_color_was_set(void *light, Color c);
 
