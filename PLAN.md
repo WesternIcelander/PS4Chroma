@@ -182,10 +182,10 @@ Siggi, 2026-12-17, on the draft:
    (step 1), so no v4 map is needed.
 
 4. **Settings:** every setting PC Chroma has, with its defaults (step 8).
+5. **CustomMaps problems and requests** go to the agent working on CustomMaps (session `PS4-CustomMaps`). Sent
+   2026-12-17: wall merging for custom levels (PS4 merges custom maps' walls with screen displacement off, PC never
+   does; needed before step 6) and `custommaps_unregister_capability` (needed for step 8).
 
 ## Open questions for Siggi
 
-1. **Wall merging in CustomMaps** (step 1). With screen displacement effects off, the PS4 merges custom maps' walls,
-   which PC never does: it changes how every custom map plays, and merged walls lose their own Chroma colors.
-   Proposal: fix it in CustomMaps (a pre-hook on `BeatmapDataObstaclesMergingTransform.CreateTransformedData` that
-   returns the data unchanged for `custom_level_` ids), as its own change there, before step 6 here.
+None right now.
