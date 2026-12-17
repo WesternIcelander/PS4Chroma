@@ -13,7 +13,8 @@ arc, chain, wall and light event (v2 `_customData._color`, v3/v4 `customData.col
 |---|---|
 | Repository | ✅ Submodules for the bridge and CustomMaps, `.gitignore`, `CLAUDE.md` |
 | Plan | ✅ Agreed with Siggi, 2026-12-17 |
-| Plugin code | Not started. Next: step 1 (recon) |
+| Recon | ✅ Step 1: `docs/recon/` |
+| Plugin code | Not started. Next: step 2 (skeleton plugin and capability) |
 
 ## Environment
 
@@ -68,20 +69,40 @@ icalls; don't build Tasks in C.
 
 ## Steps
 
-1. **Recon.** Clone Heck at `7a0a9cf` to `../Analysis/Heck`. Write `docs/recon.md`:
-   - **PC Chroma:** when it is active (required, suggested, settings), what each customData key does, and which game
-     methods it patches for notes, bombs, arcs, chains, walls, debris, light switch, ring and laser effects. Also its
-     `LightIDTables` (light id → light per environment): how they're built and under what license.
-   - **PS4:** the same methods in the dump and `disasm.js`. Which exist, which are inlined, whether light ids and
-     environments match PC 1.40 (so the tables hold).
-   - **Data path:** where to catch the final `BeatmapData` the level plays (after the game's transforms: mirror, no
-     arrows, modifiers), and how to find the beatmap file and its Info.dat entry from there. If the game objects
-     don't lead to the path, design the CustomMaps export that does (`custommaps.h`).
-   - **Matching:** confirm that the game's converters keep file order per kind (notes, bombs, walls, arcs, chains,
-     basic events) for v2, v3 and v4, or find the key that matches instead (time, line, layer, type).
-   - Test maps (see Decisions): whether Chroma 2.9.20 reads v4 beatmaps; if so, download a v4 Chroma map from
-     BeatSaver into the library.
-   - The settings PC Chroma has, their defaults and what each does (step 8).
+1. ✅ **Recon.** Done 2026-12-17. Heck cloned at `7a0a9cf` to `../Analysis/Heck` (MIT, LightIDTables included);
+   CustomJSONData 2.6.8 decompiled to `../Analysis/PC-1.40.8-mods/CustomJSONData/`. Three parallel subagents, static
+   analysis only (no console); key claims re-checked by hand (activation code, v4, inlining by a separate caller scan
+   of the PRX, wall merging in the disassembly). Write-ups in `docs/recon/`: `pc-chroma.md` (what PC Chroma does, with
+   Heck file:line), `ps4-hooks.md` (every PC patch target on PS4: hookable, inlined, workaround), `data-path.md`
+   (hook point, file path, matching, light ids). In short:
+   - **Active** per difficulty, from Info.dat `_requirements` / `_suggestions`: required → always on (even with
+     *Disable Chroma Events*); suggested (`Chroma` or `Chroma Lighting Events`) → on unless *Disable Chroma Events*.
+     That setting also deregisters the capability, so required maps prompt again (`FeaturesModule.cs:72-80`,
+     `Plugin.cs:57`).
+   - **v4: PC Chroma colors nothing** (CustomJSONData only hooks the v2 and v3 loaders). Same here: v2 and v3 only, no
+     v4 test map needed. Legacy RGB event scanning is compiled out in 2.9.20, so step 13.3 is dropped.
+   - **Settings** (`Settings/Config.cs`), all default off: *Disable Chroma Events*, *Disable Note Coloring* (color
+     notes and chain links only), *Force Zen Mode Walls*, *Disable Environment Enhancements*, *Use Custom Environment*
+     (+ environment); config-file only: *ForceMapEnvironmentWhenChroma*, *ForceMapEnvironmentWhenV3*,
+     *PrintEnvironmentEnhancementDebug*.
+   - **PS4 hooks:** every PC patch target exists with the PC signature, but several are inlined: all of
+     `ColorManager` (no callers; code reads the `ColorScheme` fields), `BombNoteController.Init`, `SpawnBombCutEffect`,
+     ring `SetPosition` / `SetDestRotation`, saber glow `SetColors`, the light tween setup. Workarounds per row in
+     `ps4-hooks.md` (swap the live `ColorScheme` colors around a caller, hook `NoteController.Init`, replace the ring
+     spawners' handlers, own per-light tweens ticked per frame).
+   - **Hook point:** `BeatmapDataTransformHelper.CreateTransformedBeatmapData` (argument: untransformed data, result:
+     final) or `GameplayCoreInstaller.InstallBindings` (main thread, as Heck). `TransformBeatmapData` is inlined.
+   - **File path:** setup data `beatmapLevelData` is CustomMaps' `FileSystemBeatmapLevelData`;
+     `GetDifficultyBeatmap` → `_beatmapPath`; Info.dat is next to it.
+   - **Matching:** join on the untransformed data and follow copies through post-hooks on the `GetCopy` methods (mirror,
+     No Arrows and the other transforms then need no special cases). Objects: kind + beat + position/color fields,
+     file order breaks ties. Events: per type, in file order within equal times, checked on value and float value.
+     PS4 turns v2 type-10 events below version 2.5 into BPM changes (PC keeps them as lights).
+   - **Light ids:** same classes and registration on PS4, and all 23 environments with tables exist. Order can't be
+     checked statically: step 9 starts with a console dump of each group's lights to compare with the tables.
+   - **Found on the way (CustomMaps):** PS4's `IsObstaclesMergingNeeded` is just `!screenDisplacementEffects`
+     (0x960E30); PC adds `&& !custom_level_`. So with screen displacement off, custom maps get their walls merged,
+     unlike PC. Fix belongs in CustomMaps (see Open questions).
 2. **Skeleton plugin and capability.** Move the CustomMaps submodule to its current commit (mod menu, API version 2).
    Build files, `src/main.c` (title check, bridge, lookups for the hook set from
    step 1, logged), `src/log.c`. Register "Chroma" with CustomMaps once the game runs (retry until found; CustomMaps
@@ -89,11 +110,11 @@ icalls; don't build Tasks in C.
    runs with `chroma.prx` alone, and with Chroma before CustomMaps in `plugins.ini`.
 3. **Read Chroma data.** When a custom level starts, read its beatmap file in C (whole file, scanned like CustomMaps'
    off-grid check, no tree: files reach 31 MB) and store per object kind the color and the other Chroma keys in file
-   order. Only for levels where Chroma is active. Host test (`tests/host/`): the C reader over every Chroma map in the
+   order. Only for v2 and v3 beatmaps of difficulties where Chroma is active (step 1). Host test (`tests/host/`): the C reader over every Chroma map in the
    library against a Node reference (`tools/chroma-dump.js`); identical results. Log the counts and reading time.
 4. **Match to the game's objects.** Hook where the final `BeatmapData` is ready (step 1), join it with the tables,
    and keep a pointer → entry map for the level. Log only: matched and unmatched counts per kind. Check on the console
-   for the test set, v2, v3 and v4, with and without mirror / no arrows.
+   for the test set, v2 and v3, with and without mirror / no arrows.
 5. **Notes, bombs, arcs and chains.** Apply colors where the game colors them (and their debris and cut effects, as on
    PC). Objects without a color keep the scheme's. Checked with screenshots: Respectless and the v2 color test map.
 6. **Walls.** Wall colors (`StretchableObstacle` and the frame/glow, as on PC).
@@ -102,12 +123,15 @@ icalls; don't build Tasks in C.
 8. **Settings** (Siggi, 2026-12-17: every setting PC Chroma 2.9.20 has, as found in step 1). Stored in
    `/data/beatsaber/chroma/settings.ini` (missing file or key = PC's default), shown and toggled from a **Chroma**
    button in CustomMaps' mod menu (`custommaps_add_menu_button`, a screen presented on
-   `custommaps_menu_flow_coordinator()`). Expected: disable Chroma events, disable note coloring, force Zen Mode
-   walls. Settings that only affect environment changes (disable environment enhancements, custom environment) are
-   added with environment changes (step 13.2); until then they aren't shown. A change applies from the next level
-   started. Check: each switch on the console, and that the file survives a restart.
+   `custommaps_menu_flow_coordinator()`). Found in step 1: *Disable Chroma Events*, *Disable Note Coloring*,
+   *Force Zen Mode Walls*. As on PC, *Disable Chroma Events* also removes the "Chroma" capability (required maps prompt
+   again): CustomMaps needs an export for that (`custommaps_unregister_capability`, added in `../CustomMaps`). Settings
+   that only affect environment changes (*Disable Environment Enhancements*, *Use Custom Environment*, the config-only
+   *ForceMapEnvironment…* and *PrintEnvironmentEnhancementDebug*) are added with environment changes (step 13.2);
+   until then they aren't shown. A change applies from the next level started. Check: each switch on the console, and that the file survives a restart.
 9. **Single lights (`lightID`).** Events that name light ids change only those lights, using the light id tables
-   (step 1). Check on two environments with screenshots.
+   (step 1). First a log-only dump per environment (each light group: count, object paths, positions) to compare
+   with Chroma's tables; then check two environments with screenshots.
 10. **Gradients and easing.** `_lightGradient` (duration, start and end colors, easing) and v3 transition
     `easing` / `lerpType`.
 11. **Rings and lasers.** Ring rotation and zoom keys (`_rotation`, `_step`, `_prop`, `_speed`, `_direction`,
@@ -122,7 +146,7 @@ icalls; don't build Tasks in C.
        many of them Noodle Extensions maps the PS4 can't play anyway (off-grid check).
     2. **Environment changes** (`_environment` / `environment`, `geometry`, `materials`), about 185 maps, with the
        environment settings from step 8.
-    3. **Legacy Chroma 1 events** (v2 values ≥ 2,000,000,000 as RGB), if the library has any.
+    3. ~~**Legacy Chroma 1 events**~~ Dropped in step 1: PC Chroma 2.9.20 no longer applies them.
 
 ## Risks
 
@@ -154,11 +178,14 @@ Siggi, 2026-12-17, on the draft:
 3. **Test maps:** from the local library where they're there, else downloaded from BeatSaver. All of these are local:
    Respectless (3af78, v3 `color`), Flares (37c24, `color`, `lightID`, requires Chroma), Bad Apple!! (11c79, v2
    `_color` only), Beat Saber OST Megamix (176df, v2 `_lightID`, `_lightGradient`, `_lockPosition`, `_rotation`),
-   Glue Gun (16f8b, v2 rings and gradients). None of the 368 has a v4 beatmap: if Chroma 2.9.20 reads v4, step 1
-   downloads a v4 Chroma map from BeatSaver.
+   Glue Gun (16f8b, v2 rings and gradients). None of the 368 has a v4 beatmap, and PC Chroma doesn't color v4
+   (step 1), so no v4 map is needed.
 
 4. **Settings:** every setting PC Chroma has, with its defaults (step 8).
 
 ## Open questions for Siggi
 
-None right now.
+1. **Wall merging in CustomMaps** (step 1). With screen displacement effects off, the PS4 merges custom maps' walls,
+   which PC never does: it changes how every custom map plays, and merged walls lose their own Chroma colors.
+   Proposal: fix it in CustomMaps (a pre-hook on `BeatmapDataObstaclesMergingTransform.CreateTransformedData` that
+   returns the data unchanged for `custom_level_` ids), as its own change there, before step 6 here.
