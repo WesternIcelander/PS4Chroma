@@ -15,5 +15,5 @@ Chroma for Beat Saber on PS4 (CUSA12878, patch 2.04): a GoldHEN plugin, like Chr
 - **The plugin must not depend on FPFCMode** (`../FPFCMode`, a first-person testing aid). It may depend on CustomMaps (the mod menu of CustomMaps step 13, capabilities, reload): anyone modding Beat Saber on PS4 has it. Without CustomMaps it must still load and do nothing harmful (log and stay idle).
 - Talk to CustomMaps only through `external/CustomMaps/src/custommaps.h` (prx exports found with `custommaps_find`, and files under `/data/beatsaber/custommaps/`). If CustomMaps needs a new interface, add it in `../CustomMaps` (its own repo, plan and rules), then move the submodule here.
 - Commit when a step of the plan is complete, with a message naming the step, then push (push `../Shared` first if the submodule moved). Create a `PLAN.md` with the steps first and agree it with Siggi.
-- On the console (PS4 MCP tools): if the game crashes, do not `app_quit` it. Empty `/data/GoldHEN/plugins.ini` (`[CUSA12878]` only), read the klog and ask Siggi before restoring it. Quit test levels once checked; do not play them to the end.
+- On the console (PS4 MCP tools): if the game crashes, follow "Crashes" in `../CLAUDE.md`. Quit test levels once checked; do not play them to the end.
 - Custom scores must never be uploaded to PSN.
