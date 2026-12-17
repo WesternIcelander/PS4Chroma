@@ -52,6 +52,7 @@
 #define EFFECT_OFF_INTENSITY     0x60
 #define EFFECT_LIGHT_ON_START    0x64 // _lightOnStart
 #define EFFECT_LIGHTS_ID         0x68 // _lightsID
+#define EFFECT_EVENT             0x6C // _event (BasicBeatmapEventType)
 #define EFFECT_LIGHT_MANAGER     0x70 // _lightManager
 #define EFFECT_TWEENING_MANAGER  0x80
 #define EFFECT_COLOR_MANAGER     0x88
@@ -66,6 +67,9 @@
 #define EVENT_VALUE              0x38
 #define EVENT_FLOAT_VALUE        0x3C
 #define BOOST_ON                 0x30 // ColorBoostBeatmapEventData.boostColorsAreOn
+#define BPM_CURRENT              0x20 // BpmController._currentBpm (get_currentBpm)
+#define RVA_BPM_CTOR             0x01C5EBA0 // BpmController(InitData, BeatmapCallbacksController)
+#define RVA_BPM_DISPOSE          0x01C5EC80
 
 // Tweening.Tween's constants (Tween<T>.Update, isComplete), read from the game at start.
 #define RVA_TWEEN_ONE     0x0327EFC4 // progress at which a tween is complete (1)
@@ -89,6 +93,7 @@ typedef struct LightTween {
     void *light;      // ILightWithId
     int id;           // Chroma id (the table's key for the light's index, else 0)
     void *prev_event; // PreviousEvent
+    void *next_of, *next; // cache: the next event (for this light) after next_of
     Color from, to;
     float start, duration, progress;
     int8_t easing;    // ChEasing
@@ -106,6 +111,7 @@ typedef struct Effect {
     void *tweening;        // its (song-time) TweeningManager
     const MethodInfo *get_time; // its GetTime
     int lights_id;
+    int event_type;        // _event: the colorizer's (and gradient's) event type
     uint8_t boost;         // _usingBoostColors
     uint8_t has_custom;    // LightColorizer._colors (all four set alike by events)
     Color custom;
@@ -123,7 +129,7 @@ static LightTween *g_pool;
 static int g_pool_used;
 static int g_logged_full, g_logged_pool;
 // Per level, logged when the next one starts.
-static int g_handled, g_colored, g_colored_legacy, g_dropped, g_with_ids, g_ids_missing;
+static int g_handled, g_colored, g_colored_legacy, g_dropped, g_with_ids, g_ids_missing, g_gradients_started;
 
 static Color mul(Color a, Color b) { return (Color){a.r * b.r, a.g * b.g, a.b * b.b, a.a * b.a}; }
 
@@ -159,8 +165,10 @@ static void level_changed(void)
 {
     if (g_handled)
         LOG("lights: last level: %d events handled by %d light effects: %d with a color (%d legacy), %d with dropped "
-            "data, %d with lightIDs (%d ids naming no light)",
-            g_handled, g_n_effects, g_colored, g_colored_legacy, g_dropped, g_with_ids, g_ids_missing);
+            "data, %d with lightIDs (%d ids naming no light), %d gradients",
+            g_handled, g_n_effects, g_colored, g_colored_legacy, g_dropped, g_with_ids, g_ids_missing,
+            g_gradients_started);
+    g_gradients_started = 0;
     g_handled = g_colored = g_colored_legacy = g_dropped = g_with_ids = g_ids_missing = 0;
     g_effects_generation = match_generation();
     g_n_effects = 0;
@@ -236,6 +244,7 @@ static Effect *effect_state(void *effect)
     if (!e->get_time || !e->get_time->methodPointer)
         e->get_time = m_get_time;
     e->lights_id = F(effect, EFFECT_LIGHTS_ID, int32_t);
+    e->event_type = F(effect, EFFECT_EVENT, int32_t);
     static const int light_off[4] = {EFFECT_LIGHT_COLOR0, EFFECT_LIGHT_COLOR1, EFFECT_LIGHT_COLOR0_B,
                                      EFFECT_LIGHT_COLOR1_B};
     static const int high_off[4] = {EFFECT_HIGHLIGHT_COLOR0, EFFECT_HIGHLIGHT_COLOR1, EFFECT_HIGHLIGHT_COLOR0_B,
@@ -368,17 +377,115 @@ static void tween_update(Effect *e, LightTween *t, float now)
         t->running = 0;
 }
 
-// After TweeningManager.LateUpdate: the running light tweens of the effects it times.
-static void tick(void *tweening)
+// ---- gradients (ChromaGradientController) --------------------------------------------------------------------------
+
+#define GRADIENT_TYPES 64 // event types with a gradient slot (light events are below 20)
+
+typedef struct Gradient {
+    uint8_t active;
+    int8_t easing;
+    Color from, to;
+    float start, duration; // seconds
+} Gradient;
+
+static Gradient g_gradients[GRADIENT_TYPES];
+static unsigned g_gradients_generation = ~0u;
+static void *g_bpm; // the level's BpmController
+static int g_logged_no_bpm;
+
+static Gradient *gradient(int type)
 {
-    if (g_effects_generation != match_generation() || !match_map())
+    if (g_gradients_generation != match_generation()) {
+        g_gradients_generation = match_generation();
+        memset(g_gradients, 0, sizeof g_gradients);
+    }
+    return type >= 0 && type < GRADIENT_TYPES ? &g_gradients[type] : NULL;
+}
+
+// ChromaGradientEvent.Interpolate.
+static Color gradient_color(const Gradient *g, float now, int *on_last)
+{
+    float t = now - g->start;
+    *on_last = 0;
+    if (t < 0)
+        return g->from;
+    if (t <= g->duration)
+        return lerp_rgb(g->from, g->to, heck_ease(t / g->duration, g->easing));
+    *on_last = 1;
+    return g->to;
+}
+
+static void refresh(Effect *e, int hard, LightTween **sel, int n_sel, void *event, int8_t easing, int8_t lerp);
+
+// AddGradient: replaces the type's gradient; returns its color now (kept only while it isn't over).
+static Color gradient_add(Effect *e, const ChEventData *d, float event_time)
+{
+    Gradient *g = gradient(e->event_type);
+    float bpm = g_bpm ? F(g_bpm, BPM_CURRENT, float) : 0;
+    if (!g_bpm && !g_logged_no_bpm++)
+        LOG("lights: no BpmController: gradients end at once");
+    Gradient n = {0};
+    n.easing = d->grad_easing;
+    n.from = (Color){d->grad_start.r, d->grad_start.g, d->grad_start.b, d->grad_start.a};
+    n.to = (Color){d->grad_end.r, d->grad_end.g, d->grad_end.b, d->grad_end.a};
+    n.start = event_time;
+    n.duration = bpm != 0 ? (60 * d->grad_duration) / bpm : 0;
+    int on_last;
+    Color c = gradient_color(&n, song_time(e), &on_last);
+    if (g) {
+        *g = n;
+        g->active = !on_last;
+    }
+    g_gradients_started++;
+    return c;
+}
+
+static void gradient_cancel(Effect *e)
+{
+    Gradient *g = gradient(e->event_type);
+    if (g)
+        g->active = 0;
+}
+
+static int gradient_active(Effect *e)
+{
+    Gradient *g = gradient(e->event_type);
+    return g && g->active;
+}
+
+// Tick: each running gradient colorizes its type's effects (all four colors) and refreshes them (soft).
+static void gradients_tick(float now)
+{
+    for (int type = 0; type < GRADIENT_TYPES; type++) {
+        Gradient *g = gradient(type);
+        if (!g->active)
+            continue;
+        int on_last;
+        Color c = gradient_color(g, now, &on_last);
+        for (int i = 0; i < g_n_effects; i++) {
+            Effect *e = &g_effects[i];
+            if (e->event_type != type)
+                continue;
+            e->has_custom = 1;
+            e->custom = c;
+            refresh(e, 0, NULL, 0, NULL, -1, -1);
+        }
+        if (on_last)
+            g->active = 0;
+    }
+}
+
+// Each frame (after the beatmap callbacks): the gradients, then the running light tweens. Time is the effects'
+// tweening manager's (song time), as for the game's tweens.
+static void tick(void)
+{
+    if (g_effects_generation != match_generation() || !match_map() || !g_n_effects)
         return;
-    float now = 0;
-    int have_now = 0;
+    float now = song_time(&g_effects[0]);
+    int have_now = 1;
+    gradients_tick(now);
     for (int i = 0; i < g_n_effects; i++) {
         Effect *e = &g_effects[i];
-        if (e->tweening != tweening)
-            continue;
         for (int k = 0; k < e->n_lights; k++) {
             LightTween *t = &e->lights[k];
             if (!t->running)
@@ -477,8 +584,13 @@ static void refresh(Effect *e, int hard, LightTween **sel, int n_sel, void *even
     }
     // The fade check needs each light's next event: found for all selected lights at once (for a hard refresh, all
     // share the event; a soft one is per light's own previous event).
-    if (hard)
+    if (hard) {
         next_events(event, sel, n_sel, nexts);
+        for (int k = 0; k < n_sel; k++) {
+            sel[k]->next_of = event;
+            sel[k]->next = nexts[k];
+        }
+    }
     float off = F(e->effect, EFFECT_OFF_INTENSITY, float);
     for (int k = 0; k < n_sel; k++) {
         LightTween *t = sel[k];
@@ -489,7 +601,11 @@ static void refresh(Effect *e, int hard, LightTween **sel, int n_sel, void *even
             if (!t->prev_event)
                 return; // as PC: a light without a previous event ends the whole refresh
             prev = t->prev_event;
-            next_events(prev, &t, 1, &nexts[k]);
+            if (t->next_of != prev) {
+                next_events(prev, &t, 1, &t->next);
+                t->next_of = prev;
+            }
+            nexts[k] = t->next;
         }
         int32_t value = F(prev, EVENT_VALUE, int32_t);
         float fvalue = F(prev, EVENT_FLOAT_VALUE, float);
@@ -545,12 +661,25 @@ static void hook_color_change(void *self, void *event, const MethodInfo *mi)
     const ChEventData *d;
     int r = match_event_data(event, &d);
     g_handled++;
-    if (r >= 0) { // a record: its color, or none (gradients: step 10)
-        e->has_custom = r == 1 && (d->has & CH_E_COLOR);
-        if (e->has_custom) {
-            e->custom = (Color){d->color.r, d->color.g, d->color.b, d->color.a};
+    if (r >= 0) { // a record: its gradient or color, else none
+        int has = 0;
+        Color c = {0, 0, 0, 0};
+        if (r == 1 && (d->has & CH_E_GRADIENT)) {
+            c = gradient_add(e, d, F(event, ITEM_TIME, float));
+            has = 1;
+        }
+        if (r == 1 && (d->has & CH_E_COLOR)) {
+            c = (Color){d->color.r, d->color.g, d->color.b, d->color.a};
+            has = 1;
+            gradient_cancel(e);
             g_colored++;
             g_colored_legacy += (d->has & CH_E_LEGACY) != 0;
+        }
+        if (has) {
+            e->has_custom = 1;
+            e->custom = c;
+        } else if (!gradient_active(e)) {
+            e->has_custom = 0;
         }
         if (r == 1 && (d->has & CH_E_LIGHTID)) { // LightColorizer.GetLightWithIds
             const ChMap *m = match_map();
@@ -589,13 +718,15 @@ static void hook_color_boost(void *self, void *event, const MethodInfo *mi)
     refresh(e, 0, NULL, 0, NULL, -1, -1);
 }
 
-typedef void (*late_update_fn)(void *self, const MethodInfo *mi);
-static late_update_fn orig_tweening_late_update;
+// The light tweens and gradients run after the frame's events. Not from TweeningManager.LateUpdate: the song-time
+// manager switches itself off while it has no tweens of its own, and the effects' own tweens are killed here.
+typedef void (*manual_update_fn)(void *self, float song_time, const MethodInfo *mi);
+static manual_update_fn orig_callbacks_update;
 
-static void hook_tweening_late_update(void *self, const MethodInfo *mi)
+static void hook_callbacks_update(void *self, float song_time, const MethodInfo *mi)
 {
-    orig_tweening_late_update(self, mi);
-    tick(self);
+    orig_callbacks_update(self, song_time, mi);
+    tick();
 }
 
 // ---- strobe filter -------------------------------------------------------------------------------------------------
@@ -702,6 +833,24 @@ static void *hook_strobe_transform(void *data, void *options, const MethodInfo *
     return r;
 }
 
+typedef void (*bpm_ctor_fn)(void *self, void *init, void *callbacks, const MethodInfo *mi);
+typedef void (*bpm_dispose_fn)(void *self, const MethodInfo *mi);
+static bpm_ctor_fn orig_bpm_ctor;
+static bpm_dispose_fn orig_bpm_dispose;
+
+static void hook_bpm_ctor(void *self, void *init, void *callbacks, const MethodInfo *mi)
+{
+    orig_bpm_ctor(self, init, callbacks, mi);
+    g_bpm = self;
+}
+
+static void hook_bpm_dispose(void *self, const MethodInfo *mi)
+{
+    if (g_bpm == self)
+        g_bpm = NULL;
+    orig_bpm_dispose(self, mi);
+}
+
 // ---- install -------------------------------------------------------------------------------------------------------
 
 static int hook_method(const char *ns, const char *klass, const char *method, int argc, void *replacement, void **orig)
@@ -729,8 +878,17 @@ int lights_install_hooks(void)
     g_tween_one = *(const float *)(il2cpp_module.base + RVA_TWEEN_ONE);
     g_tween_epsilon = *(const float *)(il2cpp_module.base + RVA_TWEEN_EPSILON);
     LOG("lights: Tween constants: complete at %g, epsilon %g", g_tween_one, g_tween_epsilon);
-    int failed = hook_method("Tweening", "TweeningManager", "LateUpdate", 0, (void *)hook_tweening_late_update,
-                             (void **)&orig_tweening_late_update);
+    // Found by address (the dump's), checked against the class's methods.
+    const MethodInfo *m_bpm_ctor = bridge_find_method_rva(NULL, "", "BpmController", RVA_BPM_CTOR);
+    const MethodInfo *m_bpm_dispose = bridge_find_method_rva(NULL, "", "BpmController", RVA_BPM_DISPOSE);
+    uintptr_t bpm_ctor = m_bpm_ctor ? (uintptr_t)m_bpm_ctor->methodPointer : 0;
+    uintptr_t bpm_dispose = m_bpm_dispose ? (uintptr_t)m_bpm_dispose->methodPointer : 0;
+    if (!bpm_ctor || !bpm_dispose ||
+        !hook_install("BpmController::.ctor", bpm_ctor, (void *)hook_bpm_ctor, (void **)&orig_bpm_ctor) ||
+        !hook_install("BpmController::Dispose", bpm_dispose, (void *)hook_bpm_dispose, (void **)&orig_bpm_dispose))
+        LOG("lights: BpmController not hooked: gradients end at once");
+    int failed = hook_method("", "BeatmapCallbacksController", "ManualUpdate", 1, (void *)hook_callbacks_update,
+                             (void **)&orig_callbacks_update);
     if (failed)
         return failed; // without the tick the light tweens wouldn't run: leave the game's handlers alone
     failed = hook_method("", "LightSwitchEventEffect", "HandleColorChangeBeatmapEvent", 1, (void *)hook_color_change,
