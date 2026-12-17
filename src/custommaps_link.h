@@ -21,3 +21,8 @@ typedef struct CmJsonApi {
     custommaps_json_get_fn get;
 } CmJsonApi;
 const CmJsonApi *custommaps_link_json(void);
+
+// CustomMaps' mod menu (custommaps.h): a button that calls fn on the main thread, and the main menu's flow
+// coordinator to present a screen from it. -1 / NULL if CustomMaps isn't linked or has no mod menu.
+int custommaps_link_add_menu_button(const char *label, custommaps_menu_fn fn, void *context);
+void *custommaps_link_menu_flow_coordinator(void);

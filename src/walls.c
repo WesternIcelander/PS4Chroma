@@ -20,6 +20,7 @@
 #include "bridge/il2cpp_bridge.h"
 #include "log.h"
 #include "match.h"
+#include "settings.h"
 #include "unity.h"
 
 #define F(p, off, t) (*(t *)((uint8_t *)(p) + (off)))
@@ -246,8 +247,61 @@ static void hook_sparkle_update(void *self, const MethodInfo *mi)
     }
 }
 
+// ---- Force Zen Mode Walls (PC: ZenModeWalls/*.cs) -----------------------------------------------------------------
+// Zen Mode's beatmap transform keeps only items ProcessData returns: with the setting, walls are kept as well. And as
+// PC's ObstacleHeadCollisionDisable, the head doesn't collide with them in Zen Mode (no wall warning, no energy loss).
+
+typedef void *(*zen_process_fn)(void *item, const MethodInfo *mi);
+static zen_process_fn orig_zen_process;
+static Il2CppClass *g_obstacle_data_class;
+static int g_zen_kept; // walls kept in the last Zen Mode level
+
+static void *hook_zen_process(void *item, const MethodInfo *mi)
+{
+    if (item && settings_level()->force_zen_walls_enabled && bridge_object_class(item) == g_obstacle_data_class) {
+        g_zen_kept++;
+        return item;
+    }
+    return orig_zen_process(item, mi);
+}
+
+typedef void (*refresh_head_fn)(void *self, Vector3 world_pos, const MethodInfo *mi);
+static refresh_head_fn orig_refresh_head;
+static unsigned g_zen_logged_generation;
+
+static void hook_refresh_head(void *self, Vector3 world_pos, const MethodInfo *mi)
+{
+    if (settings_level()->force_zen_walls_enabled && match_zen_mode()) {
+        if (g_zen_logged_generation != match_generation()) {
+            g_zen_logged_generation = match_generation();
+            LOG("walls: Force Zen Mode Walls: %d walls kept, head collisions off", g_zen_kept);
+            g_zen_kept = 0;
+        }
+        return;
+    }
+    orig_refresh_head(self, world_pos, mi);
+}
+
+static int zen_install_hooks(void)
+{
+    g_obstacle_data_class = bridge_find_class(NULL, "", "ObstacleData");
+    uintptr_t process = bridge_method_addr(NULL, "", "BeatmapDataZenModeTransform",
+                                           "<CreateTransformedData>g__ProcessData|0_0", 1);
+    uintptr_t refresh = bridge_method_addr(NULL, "", "PlayerHeadAndObstacleInteraction", "RefreshIntersectingObstacles", 1);
+    if (!g_obstacle_data_class || !process || !refresh ||
+        !hook_install("BeatmapDataZenModeTransform::ProcessData", process, (void *)hook_zen_process,
+                      (void **)&orig_zen_process) ||
+        !hook_install("PlayerHeadAndObstacleInteraction::RefreshIntersectingObstacles", refresh,
+                      (void *)hook_refresh_head, (void **)&orig_refresh_head)) {
+        LOG("walls: Force Zen Mode Walls not set up (0x%lx, 0x%lx)", (unsigned long)process, (unsigned long)refresh);
+        return 1;
+    }
+    return 0;
+}
+
 int walls_install_hooks(void)
 {
+    int zen_failed = zen_install_hooks();
     m_frame_refresh = bridge_find_method(NULL, "", "ParametricBoxFrameController", "Refresh", 0);
     m_fake_glow_refresh = bridge_find_method(NULL, "", "ParametricBoxFakeGlowController", "Refresh", 0);
     m_effect_set_color = bridge_find_method(NULL, "", "ObstacleSaberSparkleEffect", "set_color", 1);
@@ -264,7 +318,7 @@ int walls_install_hooks(void)
     if (!m_frame_refresh || !m_fake_glow_refresh || !init ||
         !hook_install("ObstacleController::Init", init, (void *)hook_obstacle_init, (void **)&orig_obstacle_init)) {
         LOG("walls: not set up: walls stay uncolored");
-        return 1;
+        return 1 + zen_failed;
     }
     int failed = 0;
     if (!mirror ||
@@ -279,7 +333,7 @@ int walls_install_hooks(void)
         !hook_install("ObstacleSaberSparkleEffectManager::Update", update, (void *)hook_sparkle_update,
                       (void **)&orig_sparkle_update)) {
         LOG("walls: sparks not set up: they keep the scheme's color");
-        return failed + 1;
+        return failed + 1 + zen_failed;
     }
-    return failed;
+    return failed + zen_failed;
 }

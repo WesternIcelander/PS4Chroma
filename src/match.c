@@ -19,6 +19,7 @@
 #include "bridge/il2cpp_bridge.h"
 #include "level.h"
 #include "log.h"
+#include "settings.h"
 #include "pages.h"
 
 // Offsets from the 2.04 dump (il2cpp.cs).
@@ -42,6 +43,7 @@
 #define SLIDER_TAIL_LINE    0x58
 #define SLIDER_TAIL_LAYER   0x60
 #define EVENT_TYPE          0x34 // BasicBeatmapEventData
+#define MODIFIERS_ZEN_MODE  0x2A // GameplayModifiers._zenMode
 #define EVENT_VALUE         0x38
 #define EVENT_FLOAT         0x3C
 #define LIST_HEAD           0x10 // LinkedList<T>.head (circular), count +0x18
@@ -136,6 +138,9 @@ static unsigned g_generation;
 const ChMap *match_map(void) { return g_map; }
 
 unsigned match_generation(void) { return g_generation; }
+
+static int g_zen_mode;
+int match_zen_mode(void) { return g_zen_mode; }
 
 void match_add(const void *item, int kind, int index)
 {
@@ -586,6 +591,8 @@ static void *hook_transform_helper(void *beatmap_data, void *level, void *modifi
     table_clear();
     g_map = NULL;
     g_generation++;
+    settings_level_start();
+    g_zen_mode = modifiers && F(modifiers, MODIFIERS_ZEN_MODE, uint8_t);
     const ChMap *m = id[0] ? level_wait_map(id, 15000) : NULL;
     if (m && join(m, beatmap_data) == 0) {
         g_map = m;

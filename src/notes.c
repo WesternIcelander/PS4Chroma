@@ -25,6 +25,7 @@
 #include "bridge/hook.h"
 #include "bridge/il2cpp_bridge.h"
 #include "log.h"
+#include "settings.h"
 #include "match.h"
 #include "sabers.h"
 #include "unity.h"
@@ -116,10 +117,18 @@ static int colors_equal(Color a, Color b) { return a.r == b.r && a.g == b.g && a
 
 static Color to_color(ChColor c) { return (Color){c.r, c.g, c.b, c.a}; }
 
+// Whether a note or chain link takes its Chroma color: PC's Disable Note Coloring leaves them (and so their spawn
+// and cut effects and the sabers, which read the note's colorizer) with the scheme's colors. Bombs and arcs aren't
+// affected.
+static int note_colored(const ChObjectData *d)
+{
+    return d && d->has_color && !settings_level()->note_coloring_disabled;
+}
+
 // NoteColorizer.Refresh with the note's Chroma color.
 static void color_note(void *controller, const ChObjectData *d)
 {
-    if (!d || !d->has_color)
+    if (!note_colored(d))
         return;
     caches_check();
     void *visuals = cached_component(g_visuals_cache, controller, g_visuals_class, 0);
@@ -329,7 +338,7 @@ static void hook_note_jump(void *self, void *note_controller, const MethodInfo *
             c.a = 0.5f;
             F(self, BEAT_EFFECT_BOMB_COLOR, Color) = c;
         }
-    } else if ((klass == g_game_note_class || klass == g_chain_link_class) && d && d->has_color) {
+    } else if ((klass == g_game_note_class || klass == g_chain_link_class) && note_colored(d)) {
         scheme_swap(&swap, F(self, BEAT_EFFECT_COLOR_MANAGER, void *), to_color(d->color));
     }
     void *init_data = F(self, BEAT_EFFECT_INIT_DATA, void *);
@@ -355,7 +364,7 @@ static void hook_note_cut_effect(void *self, const void *cut_info, void *note_co
     const ChObjectData *d =
         match_map() && note_controller ? match_object_data(F(note_controller, NOTE_CONTROLLER_DATA, void *)) : NULL;
     SchemeSwap swap = {0};
-    if (d && d->has_color)
+    if (note_colored(d))
         scheme_swap(&swap, F(self, CUT_SPAWNER_COLOR_MANAGER, void *), to_color(d->color));
     orig_note_cut_effect(self, cut_info, note_controller, sparkles, explosions, mi);
     scheme_restore(&swap);
@@ -374,7 +383,8 @@ static void hook_note_was_cut(void *self, void *note_controller, const void *cut
     // PC: NoteColorizerManager.ColorizeSaber on BeatmapObjectManager.noteWasCutEvent.
     if (match_map() && note_controller) {
         void *note_data = F(note_controller, NOTE_CONTROLLER_DATA, void *);
-        sabers_note_cut(note_data, cut_info, match_object_data(note_data));
+        const ChObjectData *d = match_object_data(note_data);
+        sabers_note_cut(note_data, cut_info, note_colored(d) ? d : NULL);
     }
 }
 

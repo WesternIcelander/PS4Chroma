@@ -18,6 +18,8 @@
 #include "sabers.h"
 #include "walls.h"
 #include "lights.h"
+#include "settings.h"
+#include "settings_ui.h"
 #include "log.h"
 
 #define attr_public __attribute__((visibility("default")))
@@ -39,7 +41,7 @@ static void on_runtime_ready(void)
 {
     g_hooks_failed = level_install_hooks() + match_install_hooks() + notes_install_hooks() +
                      sabers_install_hooks() + walls_install_hooks() +
-                     lights_install_hooks();
+                     lights_install_hooks() + settings_ui_install_hooks();
 }
 
 // Name lookup vs the offline dump, for every game method in the hook set.
@@ -81,7 +83,10 @@ static void *attr_entry main_thread(void *arg)
 
     // CustomMaps is loaded by the time the runtime is ready (GoldHEN loads every plugin before the game runs),
     // but the wait costs nothing and covers a slow start.
+    settings_load();
     int linked = custommaps_link_start(30 * 1000);
+    if (custommaps_linked())
+        settings_ui_start();
 
     if (bad || g_hooks_failed)
         notify("Chroma: problems (see chroma.log)");

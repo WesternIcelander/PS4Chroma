@@ -14,7 +14,7 @@ arc, chain, wall and light event (v2 `_customData._color`, v3/v4 `customData.col
 | Repository | ✅ Submodules for the bridge and CustomMaps, `.gitignore`, `CLAUDE.md` |
 | Plan | ✅ Agreed with Siggi, 2026-12-17 |
 | Recon | ✅ Step 1: `docs/recon/` |
-| Plugin code | ✅ Step 7: colors notes, bombs, arcs, chains, walls (with their reflections, cut effects, wall sparks and sabers on cut) and light events of custom levels. Next: step 8 (settings) |
+| Plugin code | ✅ Step 8: colors notes, bombs, arcs, chains, walls (with their reflections, cut effects, wall sparks and sabers on cut) and light events of custom levels, with PC Chroma's settings on a Chroma screen in the mod menu. Next: step 9 (single lights) |
 
 ## Environment
 
@@ -214,7 +214,7 @@ icalls; don't build Tasks in C.
      records, 0 unpaired; the host replay of the filter also finds 115), Abyss Watchers (141,645 events, red lasers
      as the map sets them, plays smoothly). The game's tween ease type is checked at runtime (Linear = 1). Not seen:
      boost events with custom colors.
-8. **Settings** (Siggi, 2026-12-17: every setting PC Chroma 2.9.20 has, as found in step 1). Stored in
+8. ✅ **Settings** (Siggi, 2026-12-17: every setting PC Chroma 2.9.20 has, as found in step 1). Stored in
    `/data/beatsaber/chroma/settings.ini` (missing file or key = PC's default), shown and toggled from a **Chroma**
    button in CustomMaps' mod menu (`custommaps_add_menu_button`, a screen presented on
    `custommaps_menu_flow_coordinator()`). Found in step 1: *Disable Chroma Events*, *Disable Note Coloring*,
@@ -223,6 +223,28 @@ icalls; don't build Tasks in C.
    that only affect environment changes (*Disable Environment Enhancements*, *Use Custom Environment*, the config-only
    *ForceMapEnvironment…* and *PrintEnvironmentEnhancementDebug*) are added with environment changes (step 13.2);
    until then they aren't shown. A change applies from the next level started. Check: each switch on the console, and that the file survives a restart.
+   Done 2026-12-17:
+   - `src/settings.c`: the file (`[Chroma]`, keys as PC's Config properties: `ChromaEventsDisabled`,
+     `NoteColoringDisabled`, `ForceZenWallsEnabled`; other lines are kept when it is written, through a .tmp and a
+     rename). A level takes the settings when its beatmap data is made (`settings_level()`).
+   - Disable Chroma Events: `level.c`'s activation check; the "Chroma" capability isn't registered at start and is
+     taken back or given again when switched. The "same beatmap again" shortcut now also compares this setting (found
+     on the console: replaying a map kept Chroma on after the switch).
+   - Disable Note Coloring: notes and chain links (and their mirrors, spawn and cut effects, and the sabers on cut,
+     which read the note's colorizer on PC) keep the scheme's colors; bombs, arcs, walls and lights don't change.
+   - Force Zen Mode Walls (`walls.c`): a detour on Zen Mode's `ProcessData` keeps `ObstacleData`, and
+     `PlayerHeadAndObstacleInteraction.RefreshIntersectingObstacles` is skipped in Zen Mode (zen flag read from
+     `GameplayModifiers._zenMode` in `match.c`). As on PC this applies to every level.
+   - `src/settings_ui.c`: the screen, built as BeatSaverDownloader's (a `TestFlowCoordinator` with a copy of the
+     Options view, one Practice-button copy per setting labelled "<name>: On/Off" and a help text under it; injected
+     with the menu's DiContainer; back button through a detour on `HandleScreenSystemBackButtonWasPressed`, chained
+     with BeatSaverDownloader's).
+   - Console: the screen opens, closes and reopens (also after a level); each switch saves the file; the file is read
+     at start (capability not registered with Disable Chroma Events); Respectless played without Chroma (suggested
+     only), Bad Apple (requires Chroma) got CustomMaps' Missing Mod prompt naming Chroma; Respectless notes in the
+     scheme's red with Disable Note Coloring while its lights stayed purple; Deep Breath in Zen Mode kept its 120
+     walls (seen by Siggi). One crash while testing, not reproduced: no Chroma log line after the click, which came
+     right after FPFC clicks sent while the game was still on its way back to the menu.
 9. **Single lights (`lightID`).** Events that name light ids change only those lights, using the light id tables
    (step 1). First a log-only dump per environment (each light group: count, object paths, positions) to compare
    with Chroma's tables; then check two environments with screenshots.

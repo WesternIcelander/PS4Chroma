@@ -19,6 +19,7 @@
 #include "bridge/il2cpp_bridge.h"
 #include "custommaps_link.h"
 #include "log.h"
+#include "settings.h"
 #include "pages.h"
 
 #define CUSTOM_PREFIX "custom_level_"
@@ -54,6 +55,7 @@ typedef struct LevelRead {
     char path[512];          // beatmap file
     char characteristic[64]; // serialized name, e.g. Standard
     int difficulty;
+    int events_disabled; // Disable Chroma Events when the level started
     volatile int state;      // READ_*
     volatile int refs;       // the main thread's and the reading thread's: the last to let go frees it
     ChMap map;
@@ -219,7 +221,7 @@ static int chroma_active(const LevelRead *lr, const char *folder, const char **w
         int requirement = list_contains(js, req, "Chroma");
         int suggestion = list_contains(js, sug, "Chroma");
         int legacy = list_contains(js, req, "Chroma Lighting Events") || list_contains(js, sug, "Chroma Lighting Events");
-        int events_disabled = 0; // Disable Chroma Events: step 8
+        int events_disabled = lr->events_disabled;
         if (requirement) {
             active = 1, *why = "required";
         } else if ((suggestion || legacy) && !events_disabled) {
@@ -337,12 +339,14 @@ static void start_level(void *level_data, const BeatmapKey *key)
     bridge_string_utf8(path, lr->path, sizeof(lr->path));
     bridge_string_utf8(ch, lr->characteristic, sizeof(lr->characteristic));
     lr->difficulty = key->difficulty;
+    lr->events_disabled = g_settings.chroma_events_disabled;
 
     // Restart, or the same difficulty again: keep what was read (the file can't have changed in between unless a
     // CustomMaps reload ran, which builds new level data and so a new start).
     if (g_current && g_current->state != READ_FAILED && !strcmp(g_current->level_id, lr->level_id) &&
         !strcmp(g_current->path, lr->path) &&
-        !strcmp(g_current->characteristic, lr->characteristic) && g_current->difficulty == lr->difficulty) {
+        !strcmp(g_current->characteristic, lr->characteristic) && g_current->difficulty == lr->difficulty &&
+        g_current->events_disabled == lr->events_disabled) { // Disable Chroma Events can change whether it's active
         free(lr);
         LOG("level: same beatmap again, Chroma data kept");
         return;

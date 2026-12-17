@@ -30,3 +30,6 @@ int match_event_data(const void *event, const ChEventData **out);
 int match_basic_events(void *beatmap_data, void ***events, int *n);
 // Changes each time a level's data is joined: per-level caches of game objects reset when it does.
 unsigned match_generation(void);
+
+// Whether the level that started last plays in Zen Mode (GameplayModifiers.zenMode).
+int match_zen_mode(void);
