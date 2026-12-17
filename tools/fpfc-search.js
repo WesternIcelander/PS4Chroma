@@ -12,7 +12,7 @@ const sleep = ms => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0,
 const keys = cmd('ui').items;
 for (const ch of query.toUpperCase()) {
   const name = ch === ' ' ? 'Space' : ch;
-  const key = keys.find(i => i.name === name && i.label.length <= 1);
+  const key = keys.find(i => i.name === name && (i.label.length <= 1 || name === 'Space'));
   if (!key) {
     console.log('no key for', JSON.stringify(ch), '(is the search keyboard open?)');
     process.exit(1);

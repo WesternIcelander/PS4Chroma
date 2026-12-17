@@ -12,6 +12,7 @@
 #include "bridge/il2cpp_bridge.h"
 #include "custommaps_link.h"
 #include "game.h"
+#include "level.h"
 #include "log.h"
 
 #define attr_public __attribute__((visibility("default")))
@@ -26,9 +27,12 @@ attr_public uint32_t g_pluginVersion = CH_VERSION;
 
 #define GAME_TITLE_ID "CUSA12878"
 
-// Runs on the game's main thread right after il2cpp_init returns, before any managed code. Hooks come in later steps.
+static volatile int g_hooks_failed = -1;
+
+// Runs on the game's main thread right after il2cpp_init returns, before any managed code.
 static void on_runtime_ready(void)
 {
+    g_hooks_failed = level_install_hooks();
 }
 
 // Name lookup vs the offline dump, for every game method in the hook set.
@@ -66,13 +70,13 @@ static void *attr_entry main_thread(void *arg)
 
     LOG("game method lookups:");
     int bad = check_game_methods();
-    LOG("game method lookups: %d bad", bad);
+    LOG("game method lookups: %d bad, hooks: %d failed", bad, g_hooks_failed);
 
     // CustomMaps is loaded by the time the runtime is ready (GoldHEN loads every plugin before the game runs),
     // but the wait costs nothing and covers a slow start.
     int linked = custommaps_link_start(30 * 1000);
 
-    if (bad)
+    if (bad || g_hooks_failed)
         notify("Chroma: problems (see chroma.log)");
     else if (!linked)
         notify("Chroma: CustomMaps not found, idle");

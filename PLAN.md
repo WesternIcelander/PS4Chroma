@@ -14,7 +14,7 @@ arc, chain, wall and light event (v2 `_customData._color`, v3/v4 `customData.col
 | Repository | ✅ Submodules for the bridge and CustomMaps, `.gitignore`, `CLAUDE.md` |
 | Plan | ✅ Agreed with Siggi, 2026-12-17 |
 | Recon | ✅ Step 1: `docs/recon/` |
-| Plugin code | ✅ Step 2: skeleton, lookups, "Chroma" capability. Next: step 3 (read Chroma data) |
+| Plugin code | ✅ Step 3: reads the Chroma data of custom levels at level start (log only). Next: step 4 (match to the game's objects) |
 
 ## Environment
 
@@ -27,10 +27,12 @@ v2.4b18.10, `ps4` MCP), the game dump and IL2CPP dump, the PC 1.40.6 decompile, 
   `[CUSA12878]`: `fpfc.prx`, `custommaps.prx`, `chroma.prx`) → `app_launch CUSA12878` → `ftp_read_text
   /data/beatsaber/chroma.log` (truncated each start). Colors are checked with console screenshots during a level started
   through FPFC, plus log lines with counts. Quit the level once checked.
-- **Picking a level** (Siggi: search, don't scroll): Solo → All Songs (category cell), click the `SearchInputField`,
-  then `node tools/fpfc-search.js <FPFC command tool> 172.23.54.11 "<query>" "<cell text>"` types the query on the
-  game's keyboard (FPFC `key` presses don't reach it), presses OK and selects the result. Then click `ActionButton`
-  (Play). FPFC can't cut notes, so levels fail after a few seconds unless No Fail is on; a failed level ends on the
+- **Picking a level** (Siggi: search, don't scroll): `node tools/fpfc-start-level.js <FPFC command tool>
+  172.23.54.11 "<query>" "<cell text>" [--no-play]` goes Solo → All Songs, clears the search, types the query on the
+  game's keyboard with `tools/fpfc-search.js` (FPFC `key` presses don't reach it), presses OK, selects the first
+  result containing the cell text and presses Play. With `--no-play` it stops on the level's details (to pick a
+  difficulty: click its segment, then `ActionButton`). `tools/fpfc-leave-level.js` leaves a level (pause → Menu, or
+  Continue on the results screen). FPFC can't cut notes, so levels fail after a few seconds unless No Fail is on; a failed level ends on the
   results screen (Continue). The PS4 lock hook triggers on the command tool's name in a shell command line.
 - **PC Chroma reference:** Chroma 2.9.20 / Heck 1.7.14 / CustomJSONData 2.6.8 in `BSInstances/1.40.8/Plugins`
   (Heck commit `7a0a9cf`). The source is Aeroluna/Heck at that commit, cloned to `../Analysis/Heck` in step 1.
@@ -85,7 +87,9 @@ icalls; don't build Tasks in C.
      That setting also deregisters the capability, so required maps prompt again (`FeaturesModule.cs:72-80`,
      `Plugin.cs:57`).
    - **v4: PC Chroma colors nothing** (CustomJSONData only hooks the v2 and v3 loaders). Same here: v2 and v3 only, no
-     v4 test map needed. Legacy RGB event scanning is compiled out in 2.9.20, so step 13.3 is dropped.
+     v4 test map needed. *Correction (step 3):* legacy Chroma 1 RGB events (`_value` ≥ 2000000000) still color v2
+     maps (`LegacyLightHelper`, built for every v2 beatmap; `pc-chroma.md` 3.3). Only the scan that turned Chroma
+     on for maps naming neither capability is compiled out. So legacy colors are part of step 3, not 13.3.
    - **Settings** (`Settings/Config.cs`), all default off: *Disable Chroma Events*, *Disable Note Coloring* (color
      notes and chain links only), *Force Zen Mode Walls*, *Disable Environment Enhancements*, *Use Custom Environment*
      (+ environment); config-file only: *ForceMapEnvironmentWhenChroma*, *ForceMapEnvironmentWhenV3*,
@@ -122,10 +126,30 @@ icalls; don't build Tasks in C.
    - Chroma **without** CustomMaps: "custommaps: not loaded (looked for 30000 ms): Chroma stays idle"; the game runs
      normally.
    - CustomMaps logs "gameplay: custom level: walls not merged (as on PC)" for Flares.
-3. **Read Chroma data.** When a custom level starts, read its beatmap file in C (whole file, scanned like CustomMaps'
-   off-grid check, no tree: files reach 31 MB) and store per object kind the color and the other Chroma keys in file
-   order. Only for v2 and v3 beatmaps of difficulties where Chroma is active (step 1). Host test (`tests/host/`): the C reader over every Chroma map in the
-   library against a Node reference (`tools/chroma-dump.js`); identical results. Log the counts and reading time.
+3. ✅ **Read Chroma data.** Done 2026-12-17.
+   - `src/chroma_read.c`: one pass over the beatmap text, no tree. Per kind (notes, bombs, walls, arcs, chains,
+     basic events) in file order: beat, the fields step 4 matches on, and an index into the Chroma data (or none, or
+     "dropped": a value of the wrong type drops the object's Chroma data, as CustomJSONData's exceptions do on PC).
+     Follows CustomJSONData's value rules (integers vs decimals, `Convert` rules for numbers in strings, case-sensitive
+     enums, null = absent), the v2/v3 key names, v2 derived fields (wall layer/height, dropped note types) and legacy
+     RGB colors on v2 maps. v4 maps give empty tables (PC Chroma colors nothing there). A root key that appears twice
+     counts once, the last one, as in a dictionary (one map in the library repeats `bombNotes` and `obstacles`; step 4
+     checks the game's parser does the same). Identical event data is stored once.
+   - Host test `tests/host/run.sh`: the C reader against a Node reference (`tools/chroma-dump.js`) over the 1,387
+     beatmap files of the library's Chroma maps (v2.0–v3.3; 1.8 M objects, 23.9 M events, 22.2 M records with Chroma
+     data, 344 k legacy colors, 2,383 records dropped for bad values, e.g. `"_counterSpin": "false"`): identical.
+     Slowest file 155 ms on the PC (42 MB). `KEEP_JS=1` reuses the Node output (5 min → 1 min).
+   - `src/level.c`: pre-hook on `BeatmapDataLoader.LoadBeatmapDataAsync` (main thread, when gameplay loads its
+     beatmap; earlier than step 1's `CreateTransformedBeatmapData`, so reading overlaps the game's own load). For
+     `custom_level_` ids: `FileSystemBeatmapLevelData.GetDifficultyBeatmap(key)` → `_beatmapPath`; Info.dat next to
+     it (through CustomMaps' JSON export) decides whether Chroma is active (as step 1; *Disable Chroma Events* comes in
+     step 8); a thread then reads the file. A restart of the same difficulty keeps what was read.
+   - Memory: the game's libc heap can't hold a 42 MB file or its 16 MB of tables, so the file is mapped
+     (`sceKernelMmap`) and the tables live in anonymous mappings (`chroma_set_allocator`).
+   - On the console: Respectless (v3.3, suggested): 1 ms, 232/324 notes and 143/387 events with data. Abyss Watchers
+     Expert+ (v2.5, 41.7 MB): 1.0 s on the thread, 140,189/141,643 events with data (102,300 distinct). Last Surprise
+     (v2.0): Expert+ (suggests "Chroma") 1,310/3,250 events; Expert (suggests only "Chroma Lighting Events") 2,135
+     legacy colors. All counts equal the host test's. A map without Chroma in Info.dat logs "not active".
 4. **Match to the game's objects.** Hook where the final `BeatmapData` is ready (step 1), join it with the tables,
    and keep a pointer → entry map for the level. Log only: matched and unmatched counts per kind. Check on the console
    for the test set, v2 and v3, with and without mirror / no arrows.
@@ -133,7 +157,8 @@ icalls; don't build Tasks in C.
    PC). Objects without a color keep the scheme's. Checked with screenshots: Respectless and the v2 color test map.
 6. **Walls.** Wall colors (`StretchableObstacle` and the frame/glow, as on PC).
 7. **Light event colors.** An event's `color` replaces the scheme color for its light group, including fades, flashes
-   and off, until the next event, as on PC. Events without one fall back to the scheme (and boost colors).
+   and off, until the next event, as on PC. Events without one fall back to the scheme (and boost colors). On v2
+   maps that includes the legacy RGB colors read in step 3.
 8. **Settings** (Siggi, 2026-12-17: every setting PC Chroma 2.9.20 has, as found in step 1). Stored in
    `/data/beatsaber/chroma/settings.ini` (missing file or key = PC's default), shown and toggled from a **Chroma**
    button in CustomMaps' mod menu (`custommaps_add_menu_button`, a screen presented on
@@ -160,7 +185,8 @@ icalls; don't build Tasks in C.
        many of them Noodle Extensions maps the PS4 can't play anyway (off-grid check).
     2. **Environment changes** (`_environment` / `environment`, `geometry`, `materials`), about 185 maps, with the
        environment settings from step 8.
-    3. ~~**Legacy Chroma 1 events**~~ Dropped in step 1: PC Chroma 2.9.20 no longer applies them.
+    3. ~~**Legacy Chroma 1 events**~~ Moved into step 3 (read) and step 7 (applied with the other event colors): PC
+       Chroma 2.9.20 still applies them on v2 maps.
 
 ## Risks
 
