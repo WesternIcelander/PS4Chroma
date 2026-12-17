@@ -14,7 +14,7 @@ arc, chain, wall and light event (v2 `_customData._color`, v3/v4 `customData.col
 | Repository | ✅ Submodules for the bridge and CustomMaps, `.gitignore`, `CLAUDE.md` |
 | Plan | ✅ Agreed with Siggi, 2026-12-17 |
 | Recon | ✅ Step 1: `docs/recon/` |
-| Plugin code | Not started. Next: step 2 (skeleton plugin and capability) |
+| Plugin code | ✅ Step 2: skeleton, lookups, "Chroma" capability. Next: step 3 (read Chroma data) |
 
 ## Environment
 
@@ -27,6 +27,11 @@ v2.4b18.10, `ps4` MCP), the game dump and IL2CPP dump, the PC 1.40.6 decompile, 
   `[CUSA12878]`: `fpfc.prx`, `custommaps.prx`, `chroma.prx`) → `app_launch CUSA12878` → `ftp_read_text
   /data/beatsaber/chroma.log` (truncated each start). Colors are checked with console screenshots during a level started
   through FPFC, plus log lines with counts. Quit the level once checked.
+- **Picking a level** (Siggi: search, don't scroll): Solo → All Songs (category cell), click the `SearchInputField`,
+  then `node tools/fpfc-search.js <FPFC command tool> 172.23.54.11 "<query>" "<cell text>"` types the query on the
+  game's keyboard (FPFC `key` presses don't reach it), presses OK and selects the result. Then click `ActionButton`
+  (Play). FPFC can't cut notes, so levels fail after a few seconds unless No Fail is on; a failed level ends on the
+  results screen (Continue). The PS4 lock hook triggers on the command tool's name in a shell command line.
 - **PC Chroma reference:** Chroma 2.9.20 / Heck 1.7.14 / CustomJSONData 2.6.8 in `BSInstances/1.40.8/Plugins`
   (Heck commit `7a0a9cf`). The source is Aeroluna/Heck at that commit, cloned to `../Analysis/Heck` in step 1.
   The DLLs can be decompiled with ilspycmd if the source and the build differ.
@@ -102,12 +107,21 @@ icalls; don't build Tasks in C.
      checked statically: step 9 starts with a console dump of each group's lights to compare with the tables.
    - **Found on the way (CustomMaps):** PS4's `IsObstaclesMergingNeeded` is just `!screenDisplacementEffects`
      (0x960E30); PC adds `&& !custom_level_`. So with screen displacement off, custom maps get their walls merged,
-     unlike PC. Fix belongs in CustomMaps (see Open questions).
-2. **Skeleton plugin and capability.** Move the CustomMaps submodule to its current commit (mod menu, API version 2).
-   Build files, `src/main.c` (title check, bridge, lookups for the hook set from
-   step 1, logged), `src/log.c`. Register "Chroma" with CustomMaps once the game runs (retry until found; CustomMaps
-   may load after Chroma). Check on the console: Flares (requires Chroma) starts without the missing-mod prompt; the game
-   runs with `chroma.prx` alone, and with Chroma before CustomMaps in `plugins.ini`.
+     unlike PC. Reported to CustomMaps; fixed there in `6e2519a`.
+2. ✅ **Skeleton plugin and capability.** Done 2026-12-17. Submodules moved: CustomMaps `6e2519a` (wall merging fix,
+   `custommaps_unregister_capability`), bridge `d17e3dc`. `Makefile` and `docker/build.sh` from CustomMaps,
+   `src/main.c` (title check, bridge, lookups), `src/log.c` (`/data/beatsaber/chroma.log`), `src/game.h` (the 44
+   methods of the step 1 hook set, generated from the dump by `tools/gen-game-methods.js`),
+   `src/custommaps_link.c` (finds CustomMaps through `custommaps_find`, retrying for 30 s; registers "Chroma"; can
+   unregister it for step 8). No hooks yet. On the console:
+   - All 44 lookups resolve by name at their dump addresses. The bridge chains its `il2cpp_init` hook onto the other
+     plugins' as designed.
+   - Chroma loaded **before** CustomMaps: found it at once, API version 2, capability registered. Flares (Chroma
+     required on every difficulty) starts without the missing-mod prompt. Same with the usual order (FPFC,
+     CustomMaps, Chroma).
+   - Chroma **without** CustomMaps: "custommaps: not loaded (looked for 30000 ms): Chroma stays idle"; the game runs
+     normally.
+   - CustomMaps logs "gameplay: custom level: walls not merged (as on PC)" for Flares.
 3. **Read Chroma data.** When a custom level starts, read its beatmap file in C (whole file, scanned like CustomMaps'
    off-grid check, no tree: files reach 31 MB) and store per object kind the color and the other Chroma keys in file
    order. Only for v2 and v3 beatmaps of difficulties where Chroma is active (step 1). Host test (`tests/host/`): the C reader over every Chroma map in the
