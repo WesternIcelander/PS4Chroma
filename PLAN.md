@@ -14,7 +14,7 @@ arc, chain, wall and light event (v2 `_customData._color`, v3/v4 `customData.col
 | Repository | ✅ Submodules for the bridge and CustomMaps, `.gitignore`, `CLAUDE.md` |
 | Plan | ✅ Agreed with Siggi, 2026-12-17 |
 | Recon | ✅ Step 1: `docs/recon/` |
-| Plugin code | ✅ Step 9: colors notes, bombs, arcs, chains, walls (with their reflections, cut effects, wall sparks and sabers on cut) and light events of custom levels, with PC Chroma's settings on a Chroma screen in the mod menu, and single lights (`lightID`) through Chroma's light id tables. Next: step 10 (gradients) |
+| Plugin code | ✅ Step 10: colors notes, bombs, arcs, chains, walls (with their reflections, cut effects, wall sparks and sabers on cut) and light events of custom levels, with PC Chroma's settings on a Chroma screen in the mod menu, single lights (`lightID`) through Chroma's light id tables, gradients, easings and HSV fades. Next: step 11 (rings and lasers) |
 
 ## Environment
 
@@ -260,7 +260,7 @@ icalls; don't build Tasks in C.
      from the game), updated after the song-time TweeningManager's LateUpdate, set through each light's ColorWasSet
      when it is registered. The effect's own tween is killed. Per light: previous event, fade target = the next
      event of the type whose lightID names the light or has none; PC's soft-refresh quirk (a light without a
-     previous event ends the refresh) kept. The event's `easing` and `lerpType` are applied already (Heck's
+     previous event ends the refresh) kept (step 10 moved the tick; see there). The event's `easing` and `lerpType` are applied already (Heck's
      easings and Unity's HSV conversion in `src/easings.c`); gradients stay for step 10.
    - Once per environment the log compares each group's light count with the table; with the folder
      `/data/beatsaber/chroma/lights/` present, the groups (class, path, position, Chroma id) go to
@@ -269,8 +269,24 @@ icalls; don't build Tasks in C.
      and DefaultEnvironment (Nobody's Christmas!) match their tables in every group; the dump confirmed the laser
      pairs, glow lines and neon tubes by name. Screenshots show single lasers and ring segments lit on their own.
      Respectless (no lightID) unchanged.
-10. **Gradients and easing.** `_lightGradient` (duration, start and end colors, easing) and v3 transition
-    `easing` / `lerpType`.
+10. ✅ **Gradients and easing.** Done 2026-12-17. `_lightGradient` (duration, start and end colors, easing) and v3
+    transition `easing` / `lerpType`.
+    - Gradients as PC's `ChromaGradientController`: one per event type, started by an event's `_lightGradient`
+      (duration in beats at the current BPM: the level's `BpmController`, caught in its constructor, `_currentBpm`
+      0x20), cancelled by an event with a `color`; while one runs, events without a color keep it. Each frame it
+      colors its type's effects (all four colors) and refreshes them softly; at its end it leaves the end color.
+    - Easings (Heck's 31 functions) and HSV lerp (Unity's RGBToHSV / HSVToRGB, alpha lerped apart) were ported in
+      step 9, checked here against PC's `ChromaIDColorTween.GetValue`.
+    - Bug from step 9 fixed: the light tweens were ticked after `TweeningManager.LateUpdate`, but the song-time
+      manager switches itself off while it has no tweens of its own (and the effects' own tweens are killed), so
+      it ran once per level and flashes and fades stood still. The tick now follows
+      `BeatmapCallbacksController.ManualUpdate` (each frame after the events, stopped with the song when paused).
+      Each light also caches its next event, so the per-frame soft refresh doesn't scan the event list.
+    - Console: Fallen Symphony (TimbalandEnvironment, 2440 gradients) logged BPM 250, 16 beats = 3.84 s, and the
+      colors along each gradient matched easeInQuad / easeInCubic; a gradient replaced the running one and an event
+      with `_color` ended one (65.04 s), as on PC. Domestic Drastic (BigMirrorEnvironment, 275 HSV fades): lights
+      fade and flash. Every table index exists in Timbaland and BigMirror (BigMirror has more lights than its table
+      names in four groups).
 11. **Rings and lasers.** Ring rotation and zoom keys (`_rotation`, `_step`, `_prop`, `_speed`, `_direction`,
     `_counterSpin`, `_nameFilter`, `_reset`) and laser keys (`_lockPosition`, `_speed` / `_preciseSpeed`,
     `_direction`).
