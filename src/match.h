@@ -15,3 +15,12 @@ int match_install_hooks(void);
 // CH_CHAIN, MATCH_EVENT) and *index (into map->obj[kind] or map->events) if it has Chroma data, else 0. Main thread.
 const ChMap *match_map(void);
 int match_find(const void *item, int *kind, int *index);
+
+// Gives a game object the record of another kind/index (chain links take their chain's). Main thread.
+void match_add(const void *item, int kind, int index);
+
+// The Chroma data of a matched object (notes, bombs, walls, arcs, chains; chain links once added), or NULL.
+const ChObjectData *match_object_data(const void *item);
+
+// Changes each time a level's data is joined: per-level caches of game objects reset when it does.
+unsigned match_generation(void);

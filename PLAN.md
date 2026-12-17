@@ -14,7 +14,7 @@ arc, chain, wall and light event (v2 `_customData._color`, v3/v4 `customData.col
 | Repository | ✅ Submodules for the bridge and CustomMaps, `.gitignore`, `CLAUDE.md` |
 | Plan | ✅ Agreed with Siggi, 2026-12-17 |
 | Recon | ✅ Step 1: `docs/recon/` |
-| Plugin code | ✅ Step 4: reads the Chroma data of custom levels and matches it to the game's objects (log only). Next: step 5 (notes, bombs, arcs, chains) |
+| Plugin code | ✅ Step 5: colors notes, bombs, arcs and chains of custom levels (and their cut effects and sabers on cut). Next: step 6 (walls) |
 
 ## Environment
 
@@ -31,8 +31,8 @@ v2.4b18.10, `ps4` MCP), the game dump and IL2CPP dump, the PC 1.40.6 decompile, 
   172.23.54.11 "<query>" "<cell text>" [--no-play]` goes Solo → All Songs, clears the search, types the query on the
   game's keyboard with `tools/fpfc-search.js` (FPFC `key` presses don't reach it), presses OK, selects the first
   result containing the cell text (`<text>#2`: the second; maps can share a label) and presses Play. With `--no-play` it stops on the level's details (to pick a
-  difficulty: click its segment, then `ActionButton`). `tools/fpfc-leave-level.js` leaves a level (pause → Menu, or
-  Continue on the results screen). FPFC can't cut notes, so levels fail after a few seconds unless No Fail is on; a failed level ends on the
+  difficulty: click its segment, then `ActionButton`). `tools/fpfc-leave-level.js` leaves a level (pause, then the
+  pause menu's PC key M: FPFC can't click in gameplay; or Continue on the results screen). FPFC can't cut notes, so levels fail after a few seconds unless No Fail is on; a failed level ends on the
   results screen (Continue). The PS4 lock hook triggers on the command tool's name in a shell command line.
 - **PC Chroma reference:** Chroma 2.9.20 / Heck 1.7.14 / CustomJSONData 2.6.8 in `BSInstances/1.40.8/Plugins`
   (Heck commit `7a0a9cf`). The source is Aeroluna/Heck at that commit, cloned to `../Analysis/Heck` in step 1.
@@ -167,8 +167,22 @@ icalls; don't build Tasks in C.
      Arrows (arcs and chains removed, notes keep their data) and Restart (cached data, joined again) work.
    - Not covered: the environment effects filter's strobe events (new events without a record; PC gives them the
      record of the event they replace). Step 7 handles them when it applies light colors.
-5. **Notes, bombs, arcs and chains.** Apply colors where the game colors them (and their debris and cut effects, as on
-   PC). Objects without a color keep the scheme's. Checked with screenshots: Respectless and the v2 color test map.
+5. ✅ **Notes, bombs, arcs and chains.** Done 2026-12-17. Apply colors where the game colors them (and their debris and
+   cut effects, as on PC). Objects without a color keep the scheme's.
+   - Ported from PC: NoteColorizer (ColorNoteVisuals `_noteColor` and its property blocks' `_Color`, alpha kept),
+     BombColorizer (`_SimpleColor` and `_Color`; uncolored bombs get the bomb material's own color back),
+     SliderColorizer (`_initColor`), chain links (they get their chain's record: the links are spawned in
+     `BurstSliderSpawner.ProcessSliderData`), note effects (spawn and cut effects in the note's color, bomb cut effect
+     at alpha 0.5), `spawnEffect` and `disableDebris`, and sabers on cut (SiraUtil's SaberModelController.SetColor:
+     trail, glow property blocks, fake glows, saber light). `ColorManager.ColorForType` is inlined on PS4: during
+     the effect calls the note's color is written into the scheme's saber colors and restored afterwards.
+   - Console: Respectless (map colors from beat 43: pink-red left, magenta right; earlier notes keep the scheme's),
+     Laser Beam One Saber Expert (notes change color through the map: red, grey, green, purple; 48 chain links got
+     their chain's record, 0 outside a chain spawn), Abyss Watchers (2,254 bombs in the map's grey instead of
+     near-black). All hooks installed. Not seen on the console: arcs (the first one in Laser Beam is red at alpha 0.05,
+     barely visible) and the saber colors (FPFC can't cut notes); `spawnEffect`/`disableDebris` likewise need cuts.
+   - Not ported: MirroredNoteChromaTracker (mirrored notes copy the note's color each frame on PC). Mirrored notes
+     are the reflections some environments draw; to check in step 12 whether PS4 spawns them.
 6. **Walls.** Wall colors (`StretchableObstacle` and the frame/glow, as on PC).
 7. **Light event colors.** An event's `color` replaces the scheme color for its light group, including fades, flashes
    and off, until the next event, as on PC. Events without one fall back to the scheme (and boost colors). On v2

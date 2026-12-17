@@ -14,6 +14,8 @@
 #include "game.h"
 #include "level.h"
 #include "match.h"
+#include "notes.h"
+#include "sabers.h"
 #include "log.h"
 
 #define attr_public __attribute__((visibility("default")))
@@ -33,7 +35,8 @@ static volatile int g_hooks_failed = -1;
 // Runs on the game's main thread right after il2cpp_init returns, before any managed code.
 static void on_runtime_ready(void)
 {
-    g_hooks_failed = level_install_hooks() + match_install_hooks();
+    g_hooks_failed = level_install_hooks() + match_install_hooks() + notes_install_hooks() +
+                     sabers_install_hooks();
 }
 
 // Name lookup vs the offline dump, for every game method in the hook set.

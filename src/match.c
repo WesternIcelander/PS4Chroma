@@ -131,7 +131,26 @@ static int table_get(const void *key, uint32_t *value)
     return 0;
 }
 
+static unsigned g_generation;
+
 const ChMap *match_map(void) { return g_map; }
+
+unsigned match_generation(void) { return g_generation; }
+
+void match_add(const void *item, int kind, int index)
+{
+    if (g_map)
+        table_put(item, (uint32_t)kind << 28 | (uint32_t)index);
+}
+
+const ChObjectData *match_object_data(const void *item)
+{
+    int kind, index;
+    if (!g_map || !match_find(item, &kind, &index) || kind >= CH_KINDS)
+        return NULL;
+    int32_t d = g_map->obj[kind][index].data;
+    return d >= 0 ? &g_map->odata[d] : NULL;
+}
 
 int match_find(const void *item, int *kind, int *index)
 {
@@ -536,6 +555,7 @@ static void *hook_transform_helper(void *beatmap_data, void *level, void *modifi
         bridge_string_utf8(s, id, sizeof(id));
     table_clear();
     g_map = NULL;
+    g_generation++;
     const ChMap *m = id[0] ? level_wait_map(id, 15000) : NULL;
     if (m && join(m, beatmap_data) == 0) {
         g_map = m;
