@@ -14,7 +14,7 @@ arc, chain, wall and light event (v2 `_customData._color`, v3/v4 `customData.col
 | Repository | ✅ Submodules for the bridge and CustomMaps, `.gitignore`, `CLAUDE.md` |
 | Plan | ✅ Agreed with Siggi, 2026-12-17 |
 | Recon | ✅ Step 1: `docs/recon/` |
-| Plugin code | ✅ Step 5: colors notes, bombs, arcs and chains of custom levels (and their cut effects and sabers on cut). Next: step 6 (walls) |
+| Plugin code | ✅ Step 6: colors notes, bombs, arcs, chains and walls of custom levels (with their reflections, cut effects, wall sparks and sabers on cut). Next: step 7 (light event colors) |
 
 ## Environment
 
@@ -181,9 +181,19 @@ icalls; don't build Tasks in C.
      their chain's record, 0 outside a chain spawn), Abyss Watchers (2,254 bombs in the map's grey instead of
      near-black). All hooks installed. Not seen on the console: arcs (the first one in Laser Beam is red at alpha 0.05,
      barely visible) and the saber colors (FPFC can't cut notes); `spawnEffect`/`disableDebris` likewise need cuts.
-   - Not ported: MirroredNoteChromaTracker (mirrored notes copy the note's color each frame on PC). Mirrored notes
-     are the reflections some environments draw; to check in step 12 whether PS4 spawns them.
-6. **Walls.** Wall colors (`StretchableObstacle` and the frame/glow, as on PC).
+   - Mirrored notes (reflections some environments draw): ported in step 6, see there.
+6. ✅ **Walls.** Done 2026-12-17. Wall colors (`StretchableObstacle` and the frame/glow, as on PC).
+   - Ported from PC: ObstacleColorizer (frame and fake glow color + Refresh; core property blocks `_AddColor` =
+     color × `_addColorMultiplier` with alpha 0, `_TintColor` = color lerped to white), the spark color where a
+     saber touches a wall (the wall's color at full HSV value; PC replaces the sparkle manager's Update, here the
+     game's Update runs and the hooked `IntersectSaberWithObstacles` tells which wall is touched), and the mirror
+     trackers: mirrored notes, bombs and walls (the floor reflections; the PS4 has them) take the color of what they
+     follow. PC copies it every frame; here once after `Mirror`, since colors don't change during an object's life
+     until tracks/animation (not planned). Mirrored bombs: `MirroredBombNoteController.Mirror` resolves to the
+     shared generic `MirroredNoteController<T>.Mirror`, filtered by class.
+   - Console: Deep Breath Expert (120 violet walls from 1.4 s: violet frame and body instead of red; the wall's
+     reflection below the floor violet too), Laser Beam One Saber (red chain links have red reflections; vanilla
+     would be blue). All hooks installed. Not seen: the sparks (FPFC can't touch walls with a saber).
 7. **Light event colors.** An event's `color` replaces the scheme color for its light group, including fades, flashes
    and off, until the next event, as on PC. Events without one fall back to the scheme (and boost colors). On v2
    maps that includes the legacy RGB colors read in step 3. With an environment effects filter, the strobe events

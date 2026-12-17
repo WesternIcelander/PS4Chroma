@@ -12,6 +12,8 @@
 //   the color scheme's saber A and B colors hold the note's color during the call instead. Bombs flash in their own
 //   color at alpha 0.5. spawnEffect / _disableSpawnEffect override "hide note spawn effect" per note.
 // - Sabers take the color of the notes they cut (sabers.c).
+// - Mirrored notes and bombs (the reflections some environments draw) take the color of the note they follow
+//   (PC: MirroredNoteChromaTracker, each frame; here once, after Mirror, as colors don't change during a note's life).
 // - disableDebris skips NoteDebrisSpawner.SpawnDebris and BombExplosionEffect.SpawnExplosion during the cut.
 
 #include "notes.h"
@@ -44,7 +46,7 @@
 #define SCHEME_SABER_B             0x44 // ColorScheme._saberBColor
 
 static Il2CppClass *g_bomb_class, *g_game_note_class, *g_chain_link_class, *g_visuals_class, *g_mpb_class,
-    *g_renderer_class;
+    *g_renderer_class, *g_mirrored_bomb_class;
 static int g_id_color, g_id_simple_color;
 
 // ---- per-level caches of components (pooled controllers) -----------------------------------------------------------
@@ -217,14 +219,9 @@ static int bomb_color(void *controller, const ChObjectData *d, Color *out)
     return 1;
 }
 
-static void hook_note_init(void *self, void *note_data, const void *spawn_data, float end_rotation,
-                           float uniform_scale, uint8_t rotate_towards_player, uint8_t use_random_rotation,
-                           const MethodInfo *mi)
+// BombColorizer.Refresh on a bomb or mirrored bomb.
+static void color_bomb(void *self, void *note_data)
 {
-    orig_note_init(self, note_data, spawn_data, end_rotation, uniform_scale, rotate_towards_player,
-                   use_random_rotation, mi);
-    if (!match_map() || bridge_object_class(self) != g_bomb_class)
-        return;
     caches_check();
     Color c;
     if (!bomb_color(self, match_object_data(note_data), &c))
@@ -236,6 +233,37 @@ static void hook_note_init(void *self, void *note_data, const void *spawn_data, 
     unity_block_set_color(block, g_id_simple_color, c);
     unity_block_set_color(block, g_id_color, c);
     unity_mpb_controller_apply(mpbc);
+}
+
+static void hook_note_init(void *self, void *note_data, const void *spawn_data, float end_rotation,
+                           float uniform_scale, uint8_t rotate_towards_player, uint8_t use_random_rotation,
+                           const MethodInfo *mi)
+{
+    orig_note_init(self, note_data, spawn_data, end_rotation, uniform_scale, rotate_towards_player,
+                   use_random_rotation, mi);
+    if (match_map() && bridge_object_class(self) == g_bomb_class)
+        color_bomb(self, note_data);
+}
+
+// ---- mirrored notes and bombs --------------------------------------------------------------------------------------
+
+typedef void (*mirror_fn)(void *self, void *followed, const MethodInfo *mi);
+static mirror_fn orig_mirror_game_note, orig_mirror_note;
+
+// MirroredGameNoteController.Mirror: the base Mirror (whose init events reset ColorNoteVisuals), then the scheme color.
+static void hook_mirror_game_note(void *self, void *followed, const MethodInfo *mi)
+{
+    orig_mirror_game_note(self, followed, mi);
+    if (match_map() && followed)
+        color_note(self, match_object_data(F(followed, NOTE_CONTROLLER_DATA, void *)));
+}
+
+// MirroredNoteController<T>.Mirror, shared by all T: only mirrored bombs are handled here.
+static void hook_mirror_note(void *self, void *followed, const MethodInfo *mi)
+{
+    orig_mirror_note(self, followed, mi);
+    if (match_map() && followed && bridge_object_class(self) == g_mirrored_bomb_class)
+        color_bomb(self, F(followed, NOTE_CONTROLLER_DATA, void *));
 }
 
 // ---- arcs ----------------------------------------------------------------------------------------------------------
@@ -407,8 +435,9 @@ int notes_install_hooks(void)
     g_visuals_class = bridge_find_class(NULL, "", "ColorNoteVisuals");
     g_mpb_class = bridge_find_class(NULL, "", "MaterialPropertyBlockController");
     g_renderer_class = bridge_find_class("UnityEngine.CoreModule", "UnityEngine", "Renderer");
+    g_mirrored_bomb_class = bridge_find_class(NULL, "", "MirroredBombNoteController");
     if (bad || !g_bomb_class || !g_game_note_class || !g_chain_link_class || !g_visuals_class || !g_mpb_class ||
-        !g_renderer_class) {
+        !g_renderer_class || !g_mirrored_bomb_class) {
         LOG("notes: classes or Unity methods not found: notes stay uncolored");
         return 1;
     }
@@ -426,5 +455,9 @@ int notes_install_hooks(void)
                 (void **)&orig_note_was_cut) +
            hook("NoteDebrisSpawner", "SpawnDebris", 11, (void *)hook_spawn_debris, (void **)&orig_spawn_debris) +
            hook("BombExplosionEffect", "SpawnExplosion", 1, (void *)hook_spawn_explosion,
-                (void **)&orig_spawn_explosion);
+                (void **)&orig_spawn_explosion) +
+           hook("MirroredGameNoteController", "Mirror", 1, (void *)hook_mirror_game_note,
+                (void **)&orig_mirror_game_note) +
+           // Found in the parent MirroredNoteController<INoteMirrorable> (shared generic code).
+           hook("MirroredBombNoteController", "Mirror", 1, (void *)hook_mirror_note, (void **)&orig_mirror_note);
 }
