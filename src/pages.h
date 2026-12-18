@@ -6,3 +6,7 @@
 
 void *pages_realloc(void *p, size_t size);
 void pages_free(void *p);
+
+// Bytes mapped now, and the most since the last reset (reset = 1 starts a new peak from now).
+size_t pages_in_use(void);
+size_t pages_peak(int reset);

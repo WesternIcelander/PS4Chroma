@@ -25,9 +25,10 @@ sleep(1000);
 
 const cells = cmd('ui').items.filter(i => i.name.startsWith('LevelListTableCell') && i.on_screen);
 console.log('results:', cells.map(c => c.label).join(' / '));
-// "<text>#<n>" takes the n-th result containing the text (maps can share a label).
+// "<text>#<n>" takes the n-th result containing the text (maps can share a label); "/<regex>/#<n>" matches a regex.
 const [, text, nth] = cellText.match(/^(.*?)(?:#(\d+))?$/);
-const hit = cells.filter(c => c.label.includes(text))[(+nth || 1) - 1];
+const re = /^\/.*\/$/.test(text) ? new RegExp(text.slice(1, -1), 'i') : null;
+const hit = cells.filter(c => (re ? re.test(c.label) : c.label.includes(text)))[(+nth || 1) - 1];
 if (!hit) process.exit(1);
 cmd('click ' + hit.id);
 console.log('clicked', hit.label);

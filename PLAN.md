@@ -7,14 +7,14 @@ arc, chain, wall and light event (v2 `_customData._color`, v3/v4 `customData.col
 (`lightID`), and change rings and lasers (`_rotation`, `_lockPosition`, …). The maps come from CustomMaps
 (`../CustomMaps`). Environment changes (moving, duplicating, hiding objects) come later if at all (Siggi, 2026-12-17).
 
-## Status (2026-12-17)
+## Status (2026-12-18)
 
 | Area | State |
 |---|---|
 | Repository | ✅ Submodules for the bridge and CustomMaps, `.gitignore`, `CLAUDE.md` |
 | Plan | ✅ Agreed with Siggi, 2026-12-17 |
 | Recon | ✅ Step 1: `docs/recon/` |
-| Plugin code | ✅ Step 11: colors notes, bombs, arcs, chains, walls (with their reflections, cut effects, wall sparks and sabers on cut) and light events of custom levels, with PC Chroma's settings on a Chroma screen in the mod menu, single lights (`lightID`) through Chroma's light id tables, gradients, easings and HSV fades, rings, lasers and propID. Next: step 12 (robustness) |
+| Plugin code | ✅ Step 11: colors notes, bombs, arcs, chains, walls (with their reflections, cut effects, wall sparks and sabers on cut) and light events of custom levels, with PC Chroma's settings on a Chroma screen in the mod menu, single lights (`lightID`) through Chroma's light id tables, gradients, easings and HSV fades, rings, lasers and propID. Step 12: robust and cheap on the heaviest maps in the library. Next: step 13 only with Siggi's go-ahead |
 
 ## Environment
 
@@ -304,10 +304,44 @@ icalls; don't build Tasks in C.
     - Console: Beat Saber OST Megamix (Dragons): 166 ring rotations, 2 filtered out by name, 585 laser and 2925 laser
       pair events, lasers swept out symmetrically. Art Of The Devil (Panic): 840 propID events (0 failing), a ring
       reset, 17 zooms, 648 laser and 4536 laser pair events. No crash; Respectless unchanged.
-12. **Robustness.** Start every Chroma map in the library once (scripted through FPFC; log only, quit each level once
-    its log lines are in): no crash, no unmatched objects, reading time and memory logged. Frame rate on the densest
-    maps (the PS4 has little headroom), measured over a stretch of the level, then quit. Maps without Chroma,
-    built-in levels and levels started after a CustomMaps reload behave as before.
+12. ✅ **Robustness.** Done 2026-12-18.
+    - **Library run** (`tools/robustness-run.js`, summary `tools/robustness-summary.js`): 84 of the 296 Chroma maps
+      the PS4 can play (the other 72 also need Noodle Extensions, Vivify, Mapping Extensions or Cinema) started
+      through FPFC, each level's log read, then left. Siggi stopped it there (2026-12-18: "find the top 10 most likely
+      to stress the system" instead). 79 active, every object matched (0 data unmatched). 2 inactive as on PC (the
+      difficulty played doesn't name Chroma; others of the map do). 3 not reached by the search (names shared by too
+      many songs). Records dropped for bad values in 4 maps, as on PC (e.g. Multicolored: 395 events whose
+      `_counterSpin` is a string; PC's typed read throws and drops the event's data). One map names a lightID no light
+      has (as on PC: nothing happens).
+    - **Crashes during the run were not Chroma's:** the game closed in the menu after about 22 levels, with and without
+      chroma.prx. CustomMaps found the cause (map covers up to 4096x4096 loaded at full size) and fixed it in
+      `500357f` (512 px copies); the submodule is there now. GoldHEN's FTP server stopped answering twice after long
+      runs that read chroma.log every 2 s; the runner now reads it every 8 s and renews the PS4 lock
+      (`ps4-lock.js renew`) per map.
+    - **Stress test** (`tools/stress-rank.js` picks, `tools/stress-run.js` plays): the 10 maps with the most light
+      changes (events x lights named) in any 10 s, each on its heaviest difficulty, played from the start through
+      that peak. Chroma logs each level's frames (`perf:` line: fps, worst second, slow frames, the light tick's time,
+      Chroma's memory):
+
+      | Map | Peak light changes / 10 s | fps (worst second) | Light tick avg / max | Memory peak | Read + parse |
+      |---|---|---|---|---|---|
+      | Deity Mode (Expert) | 82,719 | 290 (198) | 12 / 102 us | 32 MB | 0.4 s |
+      | Butterfly Wing (Easy) | 58,556 | 304 (269) | 11 / 83 us | 34 MB | 0.5 s |
+      | Like Water (Easy) | 52,806 | 322 (306) | 17 / 97 us | 24 MB | 0.5 s |
+      | Bill Nye Spits Fire (Expert) | 35,879 | 295 (271) | 21 / 132 us | 17 MB | 0.2 s |
+      | Nobody's Christmas! (Easy) | 29,947 | 295 (264) | 11 / 82 us | 32 MB | 0.8 s |
+      | Shadow Shadow (Normal) | 26,153 | 283 (244) | 27 / 104 us | 19 MB | 0.5 s |
+      | Feel Good Inc. (Hard) | 24,684 | 296 (269) | 17 / 100 us | 49 MB | 0.6 s |
+      | Abyss Watchers (Expert+, 41 MB file) | 23,484 | 270 (160) | 12 / 82 us | 40 MB | 1.4 s |
+      | Wonderland - AleXa (Normal) | 22,552 | 289 (272) | 47 / 145 us | 33 MB | 0.3 s |
+      | Kanzen Houki Sengen (Easy) | 19,867 | 280 (256) | 103 / 530 us | 33 MB | 0.8 s |
+
+      No crash, no frame over 20 ms after the level's start. FPFC renders flat and uncapped; in the headset the game
+      runs at 60 Hz (16.7 ms a frame), so Chroma's at most 0.5 ms is no concern (Siggi, 2026-12-18). The worst
+      seconds don't fall on the light peaks.
+    - **As before:** a map without Chroma (RUSH E) logs "Chroma not active (not named in Info.dat)" and is left alone;
+      built-in levels get no Chroma at all; after a CustomMaps reload (`/data/beatsaber/custommaps/reload`) a Chroma
+      map (Chroma, Pixel Terror) is matched and lit as before.
 13. **Later / if at all.** Each needs Siggi's go-ahead:
     1. **Track animation colors** (Heck tracks: `AnimateTrack` / `AssignPathAnimation` with `_color`), about 65 maps,
        many of them Noodle Extensions maps the PS4 can't play anyway (off-grid check).

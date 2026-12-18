@@ -30,6 +30,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include <orbis/libkernel.h>
+
 #include "bridge/hook.h"
 #include "bridge/il2cpp_bridge.h"
 #include "easings.h"
@@ -137,6 +139,12 @@ static int g_logged_full, g_logged_pool;
 // Per level, logged when the next one starts.
 static int g_handled, g_colored, g_colored_legacy, g_dropped, g_with_ids, g_ids_missing, g_gradients_started;
 static int g_with_prop, g_prop_failed;
+// Frame timing (PLAN.md step 12): frame-to-frame time while the level's callbacks run, and the light tick's own.
+static uint64_t g_last_frame_us, g_frames_us, g_tick_us, g_tick_max_us, g_frame_max_us;
+static int g_frames, g_frames_over_20, g_frames_over_33;
+// The worst second: frames counted per second of play, the lowest count kept (and when, in play seconds).
+static uint64_t g_sec_us, g_play_us, g_worst_at_us;
+static int g_sec_frames, g_worst_sec = -1;
 
 static Color mul(Color a, Color b) { return (Color){a.r * b.r, a.g * b.g, a.b * b.b, a.a * b.a}; }
 
@@ -176,6 +184,17 @@ static void level_changed(void)
             g_handled, g_n_effects, g_colored, g_colored_legacy, g_dropped, g_with_ids, g_ids_missing,
             g_gradients_started, g_with_prop, g_prop_failed);
     g_gradients_started = g_with_prop = g_prop_failed = 0;
+    if (g_frames > 1)
+        LOG("perf: last level: %d frames in %.1f s, %.1f fps; slowest frame %.1f ms, %d over 20 ms, %d over 33 ms; "
+            "worst second %d fps (at %.0f s); light tick %.0f us a frame, at most %.0f us; Chroma memory %zu KB, at most %zu KB",
+            g_frames, g_frames_us / 1e6, g_frames * 1e6 / (double)g_frames_us, g_frame_max_us / 1e3, g_frames_over_20,
+            g_frames_over_33, g_worst_sec, g_worst_at_us / 1e6, (double)g_tick_us / g_frames, (double)g_tick_max_us, pages_in_use() / 1024,
+            pages_peak(1) / 1024);
+    g_frames = g_frames_over_20 = g_frames_over_33 = 0;
+    g_last_frame_us = g_frames_us = g_tick_us = g_tick_max_us = g_frame_max_us = 0;
+    g_sec_us = g_play_us = g_worst_at_us = 0;
+    g_sec_frames = 0;
+    g_worst_sec = -1;
     g_handled = g_colored = g_colored_legacy = g_dropped = g_with_ids = g_ids_missing = 0;
     g_effects_generation = match_generation();
     g_n_effects = 0;
@@ -844,7 +863,45 @@ static manual_update_fn orig_callbacks_update;
 static void hook_callbacks_update(void *self, float song_time, const MethodInfo *mi)
 {
     orig_callbacks_update(self, song_time, mi);
+    // ManualUpdate runs several times a frame (one per callbacks controller): the tick runs once.
+    static int last_frame = -1;
+    int frame = unity_frame_count();
+    if (frame == last_frame)
+        return;
+    last_frame = frame;
+    if (!match_map()) {
+        tick();
+        return;
+    }
+    uint64_t t0 = sceKernelGetProcessTime();
     tick();
+    uint64_t t1 = sceKernelGetProcessTime();
+    if (g_effects_generation == match_generation()) {
+        if (g_last_frame_us && t0 > g_last_frame_us && t0 - g_last_frame_us < 1000000) { // gaps over 1 s: paused
+            uint64_t dt = t0 - g_last_frame_us;
+            g_frames++;
+            g_frames_us += dt;
+            g_frames_over_20 += dt > 20000;
+            g_frames_over_33 += dt > 33333;
+            g_play_us += dt;
+            g_sec_us += dt;
+            g_sec_frames++;
+            if (g_sec_us >= 1000000) {
+                if (g_worst_sec < 0 || g_sec_frames < g_worst_sec) {
+                    g_worst_sec = g_sec_frames;
+                    g_worst_at_us = g_play_us;
+                }
+                g_sec_us = 0;
+                g_sec_frames = 0;
+            }
+            if (dt > g_frame_max_us)
+                g_frame_max_us = dt;
+            g_tick_us += t1 - t0;
+            if (t1 - t0 > g_tick_max_us)
+                g_tick_max_us = t1 - t0;
+        }
+        g_last_frame_us = t0;
+    }
 }
 
 // ---- strobe filter -------------------------------------------------------------------------------------------------
